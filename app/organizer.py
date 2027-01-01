@@ -15,7 +15,7 @@ from app.config import MUSIC_DIR, ACOUSTID_API_KEY
 from app.navidrome import NavidromeClient
 from app.progress import start_task, update_task, finish_task
 
-musicbrainzngs.set_useragent("NavidromeAIStudio", "2.0", "https://localhost")
+musicbrainzngs.set_useragent("NavidromeAIStudio", "2.1", "https://localhost")
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
 
@@ -30,7 +30,6 @@ def open_permissions(path: str, is_dir: bool = False):
 
 def ensure_dir_open(path: str):
     os.makedirs(path, exist_ok=True)
-    # Ouvre les permissions sur le dossier créé et son parent direct (Artiste)
     open_permissions(path, is_dir=True)
     parent = os.path.dirname(path)
     if parent and os.path.abspath(parent) != os.path.abspath(MUSIC_DIR):
@@ -54,6 +53,11 @@ def read_basic_tags(file_path: str) -> Dict[str, Any]:
         val = audio[key]
         return str(val[0]).strip() if isinstance(val, list) and val else str(val).strip()
 
+    raw_title = first("title", "")
+    raw_artist = first("artist", "")
+    raw_album = first("album", "")
+    has_complete_tags = bool(raw_title and raw_artist and raw_album)
+
     stem = Path(file_path).stem
     fallback_artist, fallback_title = "Artiste Inconnu", stem
     if " - " in stem:
@@ -61,13 +65,14 @@ def read_basic_tags(file_path: str) -> Dict[str, Any]:
         fallback_artist, fallback_title = parts[0].strip(), parts[1].strip()
 
     return {
-        "title": first("title", fallback_title),
-        "artist": first("artist", fallback_artist),
-        "album": first("album", "Singles"),
+        "title": raw_title or fallback_title,
+        "artist": raw_artist or fallback_artist,
+        "album": raw_album or "Singles",
         "genre": first("genre", ""),
         "year": first("date", "")[:4],
         "tracknumber": first("tracknumber", "").split("/")[0],
         "duration": duration,
+        "has_complete_tags": has_complete_tags,
     }
 
 
@@ -215,7 +220,6 @@ async def organize_music_dataset():
     os.umask(0)
     os.makedirs(MUSIC_DIR, exist_ok=True)
 
-    # Liste tous les fichiers audio dans /music (en ignorant .zfs)
     audio_files: List[str] = []
     for root, dirs, files in os.walk(MUSIC_DIR):
         dirs[:] = [d for d in dirs if d != ".zfs"]
@@ -232,6 +236,7 @@ async def organize_music_dataset():
 
     moved_count = 0
     lyrics_count = 0
+    skipped_meta = 0
 
     try:
         for idx, src in enumerate(audio_files, start=1):
@@ -242,8 +247,12 @@ async def organize_music_dataset():
                 continue
 
             raw_meta = await asyncio.to_thread(read_basic_tags, src)
-            meta = await asyncio.to_thread(identify_via_acoustid_or_mb, src, raw_meta)
-            await asyncio.to_thread(write_tags, src, meta)
+            if raw_meta.get("has_complete_tags"):
+                meta = raw_meta
+                skipped_meta += 1
+            else:
+                meta = await asyncio.to_thread(identify_via_acoustid_or_mb, src, raw_meta)
+                await asyncio.to_thread(write_tags, src, meta)
 
             ext = Path(src).suffix.lower()
             artist_dir = sanitize_filename(meta["artist"])
@@ -258,7 +267,6 @@ async def organize_music_dataset():
             ensure_dir_open(dest_folder)
             dest_path = os.path.join(dest_folder, dest_name)
 
-            # Déplace uniquement si le chemin a changé
             if os.path.abspath(src) != os.path.abspath(dest_path):
                 old_lrc = str(Path(src).with_suffix(".lrc"))
                 shutil.move(src, dest_path)
@@ -270,7 +278,6 @@ async def organize_music_dataset():
 
             open_permissions(dest_path, is_dir=False)
 
-            # Paroles LRCLIB si pas déjà présentes
             lrc_path = str(Path(dest_path).with_suffix(".lrc"))
             if not os.path.exists(lrc_path):
                 lyrics = await fetch_lyrics_lrc(meta)
@@ -293,7 +300,7 @@ async def organize_music_dataset():
 
         finish_task(
             "organize",
-            f"Terminé ! {total} fichiers traités, {moved_count} rangé(s), {lyrics_count} parole(s) téléchargée(s). Permissions SMB ouvertes.",
+            f"Terminé ! {total} fichiers traités ({skipped_meta} déjà tagués sautés), {moved_count} rangé(s), {lyrics_count} parole(s) téléchargée(s).",
         )
     except Exception as e:
         finish_task("organize", f"Erreur pendant le rangement : {e}", error=str(e))
