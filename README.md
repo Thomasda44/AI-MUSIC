@@ -1,5 +1,6 @@
-# Navidrome AI Studio v2 (TrueNAS)
+# Navidrome AI Studio v3 (Moteur Spotify + TrueNAS + Symfonium)
 
-- **Zéro upload** : dépose tes musiques directement dans ton partage SMB `musique`, puis clique sur **Ranger tout le dataset MUSIQUE**.
-- **Permissions SMB ouvertes** : `umask(0)` + `chmod 777` sur les dossiers et `chmod 666` sur les fichiers pour ne jamais bloquer Windows.
-- **Barres de chargement temps réel** : suivi en direct du rangement et de l'analyse BPM/Énergie.
+- **Moteur d'apprentissage 24h/24** : détecte tes skips via `getNowPlaying`, applique la fatigue anti-répétition, l'effet boule de neige artiste/genre, le contexte horaire et le bannissement 1 étoile Symfonium.
+- **Playlists automatiques** : Daily Mix, Conduite/Énergie (courbe d'énergie + mixage harmonique Camelot), Chill, Nouveautés, Pépites oubliées, Décennies, Radio d'un titre.
+- **Bibliothécaire zéro-clic** : surveillance SMB temps réel (`watchdog`), rangement `Artiste/Album/`, permissions SMB ouvertes (`777`/`666`), pochettes HD, ReplayGain, enrichissement des genres, paroles LRCLIB.
+- **Audit & Wrapped** : détecteur de doublons intelligents, audit qualité (< 128 kbps / corrompus), Wrapped mensuel & annuel.

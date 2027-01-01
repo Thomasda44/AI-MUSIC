@@ -2,26 +2,27 @@ import asyncio
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 import httpx
 import mutagen
 from mutagen.easyid3 import EasyID3
-from mutagen.flac import FLAC
-from mutagen.mp4 import MP4
+from mutagen.id3 import ID3, APIC, TXXX
+from mutagen.flac import FLAC, Picture
+from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggvorbis import OggVorbis
 import musicbrainzngs
 from app.config import MUSIC_DIR, ACOUSTID_API_KEY
 from app.navidrome import NavidromeClient
 from app.progress import start_task, update_task, finish_task
 
-musicbrainzngs.set_useragent("NavidromeAIStudio", "2.1", "https://localhost")
+musicbrainzngs.set_useragent("NavidromeAIStudio", "3.0", "https://localhost")
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
 
 
 def open_permissions(path: str, is_dir: bool = False):
-    """Donne les droits lecture/écriture à tous pour ne jamais bloquer Samba (SMB)."""
     try:
         os.chmod(path, 0o777 if is_dir else 0o666)
     except Exception:
@@ -41,11 +42,79 @@ def sanitize_filename(name: str) -> str:
     return cleaned[:100] or "Inconnu"
 
 
+def has_embedded_cover(file_path: str) -> bool:
+    ext = Path(file_path).suffix.lower()
+    try:
+        if ext == ".mp3":
+            tags = ID3(file_path)
+            return any(k.startswith("APIC") for k in tags.keys())
+        elif ext == ".flac":
+            return len(FLAC(file_path).pictures) > 0
+        elif ext == ".m4a":
+            return "covr" in MP4(file_path)
+    except Exception:
+        pass
+    return False
+
+
+def embed_cover_art(file_path: str, img_bytes: bytes):
+    ext = Path(file_path).suffix.lower()
+    try:
+        if ext == ".mp3":
+            tags = ID3(file_path)
+            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=img_bytes))
+            tags.save(file_path)
+        elif ext == ".flac":
+            audio = FLAC(file_path)
+            pic = Picture()
+            pic.type = 3
+            pic.mime = "image/jpeg"
+            pic.data = img_bytes
+            audio.add_picture(pic)
+            audio.save()
+        elif ext == ".m4a":
+            audio = MP4(file_path)
+            audio["covr"] = [MP4Cover(img_bytes, imageformat=MP4Cover.FORMAT_JPEG)]
+            audio.save()
+    except Exception:
+        pass
+
+
+def compute_and_write_replaygain(file_path: str) -> str:
+    """Calcule le ReplayGain via ffmpeg ebur128 (sans modifier l'audio) et écrit le tag."""
+    try:
+        cmd = [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", file_path,
+            "-af", "ebur128=framelog=quiet", "-f", "null", "-"
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        m = re.search(r"I:\s+(-?\d+\.\d+)\s+LUFS", res.stderr)
+        if not m:
+            return ""
+        lufs = float(m.group(1))
+        gain = round(-18.0 - lufs, 2)
+        gain_str = f"{gain:+.2f} dB"
+        ext = Path(file_path).suffix.lower()
+        if ext == ".mp3":
+            tags = ID3(file_path)
+            tags.add(TXXX(encoding=3, desc="REPLAYGAIN_TRACK_GAIN", text=gain_str))
+            tags.save(file_path)
+        elif ext == ".flac":
+            audio = FLAC(file_path)
+            audio["REPLAYGAIN_TRACK_GAIN"] = gain_str
+            audio.save()
+        return gain_str
+    except Exception:
+        return ""
+
+
 def read_basic_tags(file_path: str) -> Dict[str, Any]:
     audio = mutagen.File(file_path, easy=True)
     duration = 0.0
+    bitrate = 0
     if audio and hasattr(audio, "info") and audio.info:
         duration = float(getattr(audio.info, "length", 0.0))
+        bitrate = int(getattr(audio.info, "bitrate", 0) or 0) // 1000
 
     def first(key: str, default: str = "") -> str:
         if not audio or key not in audio:
@@ -56,6 +125,7 @@ def read_basic_tags(file_path: str) -> Dict[str, Any]:
     raw_title = first("title", "")
     raw_artist = first("artist", "")
     raw_album = first("album", "")
+    raw_genre = first("genre", "")
     has_complete_tags = bool(raw_title and raw_artist and raw_album)
 
     stem = Path(file_path).stem
@@ -68,11 +138,13 @@ def read_basic_tags(file_path: str) -> Dict[str, Any]:
         "title": raw_title or fallback_title,
         "artist": raw_artist or fallback_artist,
         "album": raw_album or "Singles",
-        "genre": first("genre", ""),
+        "genre": raw_genre,
         "year": first("date", "")[:4],
         "tracknumber": first("tracknumber", "").split("/")[0],
         "duration": duration,
+        "bitrate": bitrate,
         "has_complete_tags": has_complete_tags,
+        "release_id": "",
     }
 
 
@@ -130,10 +202,10 @@ def write_tags(file_path: str, meta: Dict[str, Any]):
         pass
 
 
-def identify_via_acoustid_or_mb(file_path: str, current: Dict[str, Any]) -> Dict[str, Any]:
+def identify_and_enrich(file_path: str, current: Dict[str, Any]) -> Dict[str, Any]:
     meta = dict(current)
 
-    if ACOUSTID_API_KEY:
+    if ACOUSTID_API_KEY and not current.get("has_complete_tags"):
         try:
             import acoustid
             results = acoustid.match(ACOUSTID_API_KEY, file_path)
@@ -149,6 +221,7 @@ def identify_via_acoustid_or_mb(file_path: str, current: Dict[str, Any]) -> Dict
                         if releases:
                             rel = releases[0]
                             meta["album"] = rel.get("title", meta["album"])
+                            meta["release_id"] = rel.get("id", "")
                             if rel.get("date"):
                                 meta["year"] = rel["date"][:4]
                         tags = rec.get("tag-list", [])
@@ -160,6 +233,7 @@ def identify_via_acoustid_or_mb(file_path: str, current: Dict[str, Any]) -> Dict
         except Exception:
             pass
 
+    # Recherche MusicBrainz si tags incomplets OU genre manquant
     if meta.get("title") and meta.get("artist") != "Artiste Inconnu":
         try:
             res = musicbrainzngs.search_recordings(
@@ -168,18 +242,37 @@ def identify_via_acoustid_or_mb(file_path: str, current: Dict[str, Any]) -> Dict
             recs = res.get("recording-list", [])
             if recs:
                 rec = recs[0]
-                meta["title"] = rec.get("title", meta["title"])
-                if rec.get("artist-credit"):
-                    meta["artist"] = rec["artist-credit"][0]["artist"]["name"]
+                if not current.get("has_complete_tags"):
+                    meta["title"] = rec.get("title", meta["title"])
+                    if rec.get("artist-credit"):
+                        meta["artist"] = rec["artist-credit"][0]["artist"]["name"]
                 if rec.get("release-list"):
                     rel = rec["release-list"][0]
-                    meta["album"] = rel.get("title", meta["album"])
-                    if rel.get("date"):
+                    meta["release_id"] = rel.get("id", "")
+                    if not current.get("has_complete_tags"):
+                        meta["album"] = rel.get("title", meta["album"])
+                    if rel.get("date") and not meta.get("year"):
                         meta["year"] = rel["date"][:4]
+                if not meta.get("genre") and rec.get("tag-list"):
+                    meta["genre"] = rec["tag-list"][0].get("name", "").title()
         except Exception:
             pass
 
     return meta
+
+
+async def fetch_cover_hd(release_id: str) -> Optional[bytes]:
+    if not release_id:
+        return None
+    url = f"https://coverartarchive.org/release/{release_id}/front-500"
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            if resp.status_code == 200 and resp.content:
+                return resp.content
+    except Exception:
+        pass
+    return None
 
 
 async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
@@ -216,6 +309,75 @@ def cleanup_empty_dirs(root_dir: str):
                 pass
 
 
+async def process_single_file(src: str) -> Dict[str, Any]:
+    """Traite un seul fichier (utilisé par le rangement global et le watchdog SMB)."""
+    os.umask(0)
+    if not os.path.exists(src):
+        return {"moved": False, "lyrics": False, "skipped_meta": True, "dest": src}
+
+    raw_meta = await asyncio.to_thread(read_basic_tags, src)
+    need_mb = (not raw_meta.get("has_complete_tags")) or (not raw_meta.get("genre"))
+    if need_mb:
+        meta = await asyncio.to_thread(identify_and_enrich, src, raw_meta)
+        await asyncio.to_thread(write_tags, src, meta)
+        skipped_meta = False
+    else:
+        meta = raw_meta
+        skipped_meta = True
+
+    # Pochette HD si absente
+    if not await asyncio.to_thread(has_embedded_cover, src) and meta.get("release_id"):
+        img = await fetch_cover_hd(meta["release_id"])
+        if img:
+            await asyncio.to_thread(embed_cover_art, src, img)
+
+    # ReplayGain
+    await asyncio.to_thread(compute_and_write_replaygain, src)
+
+    ext = Path(src).suffix.lower()
+    artist_dir = sanitize_filename(meta["artist"])
+    album_dir = sanitize_filename(meta["album"])
+    track_prefix = (
+        f"{int(meta['tracknumber']):02d} - "
+        if str(meta.get("tracknumber", "")).isdigit()
+        else ""
+    )
+    dest_name = f"{track_prefix}{sanitize_filename(meta['title'])}{ext}"
+    dest_folder = os.path.join(MUSIC_DIR, artist_dir, album_dir)
+    ensure_dir_open(dest_folder)
+    dest_path = os.path.join(dest_folder, dest_name)
+
+    moved = False
+    if os.path.abspath(src) != os.path.abspath(dest_path):
+        old_lrc = str(Path(src).with_suffix(".lrc"))
+        shutil.move(src, dest_path)
+        moved = True
+        if os.path.exists(old_lrc):
+            new_lrc = str(Path(dest_path).with_suffix(".lrc"))
+            shutil.move(old_lrc, new_lrc)
+            open_permissions(new_lrc, is_dir=False)
+
+    open_permissions(dest_path, is_dir=False)
+
+    lyrics_dl = False
+    lrc_path = str(Path(dest_path).with_suffix(".lrc"))
+    if not os.path.exists(lrc_path):
+        lyrics = await fetch_lyrics_lrc(meta)
+        if lyrics:
+            with open(lrc_path, "w", encoding="utf-8") as f:
+                f.write(lyrics)
+            open_permissions(lrc_path, is_dir=False)
+            lyrics_dl = True
+
+    return {
+        "moved": moved,
+        "lyrics": lyrics_dl,
+        "skipped_meta": skipped_meta,
+        "dest": dest_path,
+        "meta": meta,
+    }
+
+
 async def organize_music_dataset():
     os.umask(0)
     os.makedirs(MUSIC_DIR, exist_ok=True)
@@ -242,52 +404,15 @@ async def organize_music_dataset():
         for idx, src in enumerate(audio_files, start=1):
             fname = os.path.basename(src)
             update_task("organize", idx - 1, total, f"Traitement ({idx}/{total}) : {fname}")
-
-            if not os.path.exists(src):
-                continue
-
-            raw_meta = await asyncio.to_thread(read_basic_tags, src)
-            if raw_meta.get("has_complete_tags"):
-                meta = raw_meta
-                skipped_meta += 1
-            else:
-                meta = await asyncio.to_thread(identify_via_acoustid_or_mb, src, raw_meta)
-                await asyncio.to_thread(write_tags, src, meta)
-
-            ext = Path(src).suffix.lower()
-            artist_dir = sanitize_filename(meta["artist"])
-            album_dir = sanitize_filename(meta["album"])
-            track_prefix = (
-                f"{int(meta['tracknumber']):02d} - "
-                if str(meta.get("tracknumber", "")).isdigit()
-                else ""
-            )
-            dest_name = f"{track_prefix}{sanitize_filename(meta['title'])}{ext}"
-            dest_folder = os.path.join(MUSIC_DIR, artist_dir, album_dir)
-            ensure_dir_open(dest_folder)
-            dest_path = os.path.join(dest_folder, dest_name)
-
-            if os.path.abspath(src) != os.path.abspath(dest_path):
-                old_lrc = str(Path(src).with_suffix(".lrc"))
-                shutil.move(src, dest_path)
+            res = await process_single_file(src)
+            if res["moved"]:
                 moved_count += 1
-                if os.path.exists(old_lrc):
-                    new_lrc = str(Path(dest_path).with_suffix(".lrc"))
-                    shutil.move(old_lrc, new_lrc)
-                    open_permissions(new_lrc, is_dir=False)
-
-            open_permissions(dest_path, is_dir=False)
-
-            lrc_path = str(Path(dest_path).with_suffix(".lrc"))
-            if not os.path.exists(lrc_path):
-                lyrics = await fetch_lyrics_lrc(meta)
-                if lyrics:
-                    with open(lrc_path, "w", encoding="utf-8") as f:
-                        f.write(lyrics)
-                    open_permissions(lrc_path, is_dir=False)
-                    lyrics_count += 1
-
-            update_task("organize", idx, total, f"OK ({idx}/{total}) : {meta['artist']} - {meta['title']}")
+            if res["lyrics"]:
+                lyrics_count += 1
+            if res["skipped_meta"]:
+                skipped_meta += 1
+            m = res.get("meta", {})
+            update_task("organize", idx, total, f"OK ({idx}/{total}) : {m.get('artist','')} - {m.get('title', fname)}")
 
         cleanup_empty_dirs(MUSIC_DIR)
 
@@ -300,7 +425,7 @@ async def organize_music_dataset():
 
         finish_task(
             "organize",
-            f"Terminé ! {total} fichiers traités ({skipped_meta} déjà tagués sautés), {moved_count} rangé(s), {lyrics_count} parole(s) téléchargée(s).",
+            f"Terminé ! {total} traités ({skipped_meta} déjà tagués), {moved_count} rangés, {lyrics_count} paroles. ReplayGain & SMB OK.",
         )
     except Exception as e:
         finish_task("organize", f"Erreur pendant le rangement : {e}", error=str(e))

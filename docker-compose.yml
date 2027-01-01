@@ -1,6 +1,7 @@
 services:
   navidrome-ai-studio:
-    build: .
+    image: ghcr.io/thomasda44/ai-music:latest
+    pull_policy: always
     container_name: navidrome-ai-studio
     restart: unless-stopped
     ports:

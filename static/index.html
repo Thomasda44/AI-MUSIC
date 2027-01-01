@@ -3,32 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Navidrome AI Studio</title>
+  <title>Navidrome AI Studio v3</title>
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <header>
-    <h1>Navidrome AI Studio</h1>
+    <h1>Navidrome AI Studio v3</h1>
     <span id="statusBadge" class="badge">Connexion...</span>
   </header>
 
   <nav class="tabs">
     <button class="tab active" data-tab="dj">AI DJ</button>
     <button class="tab" data-tab="organizer">Bibliothécaire</button>
-    <button class="tab" data-tab="library">Bibliothèque</button>
+    <button class="tab" data-tab="library">Bibliothèque & Radio</button>
+    <button class="tab" data-tab="audit">Audit & Doublons</button>
+    <button class="tab" data-tab="wrapped">Wrapped</button>
   </nav>
 
   <main>
-    <!-- ONGLET AI DJ -->
+    <!-- AI DJ -->
     <section id="tab-dj" class="panel active">
       <div class="card">
-        <textarea id="promptInput" rows="3" placeholder="Ex: Je veux des musiques hyper dynamiques pour conduire de nuit..."></textarea>
+        <textarea id="promptInput" rows="3" placeholder="Ex: Mes artistes préférés des années 2020 pour conduire..."></textarea>
         <div class="chips">
           <button class="chip" data-prompt="Musiques hyper dynamiques pour conduire">Conduite dynamique</button>
           <button class="chip" data-prompt="Ambiance boîte de nuit pour danser">Boîte de nuit</button>
           <button class="chip" data-prompt="Fond sonore calme et chill pour travailler">Fond sonore</button>
-          <button class="chip" data-prompt="Mix cardio et sport très énergique">Sport / Cardio</button>
+          <button class="chip" data-prompt="Mes sons préférés et récents">Préférés & Récents</button>
         </div>
         <div class="row">
           <label>Titres : <input id="limitInput" type="number" value="20" min="5" max="100" style="width:65px;background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:6px;" /></label>
@@ -43,36 +45,67 @@
       </div>
     </section>
 
-    <!-- ONGLET BIBLIOTHECAIRE (RANGE DIRECTEMENT /music) -->
+    <!-- BIBLIOTHECAIRE -->
     <section id="tab-organizer" class="panel">
       <div class="card">
-        <h3 style="margin-top:0;">1. Ranger le dataset MUSIQUE (Remplace Beets)</h3>
-        <p class="track-meta">Dépose tes fichiers directement dans ton partage SMB <code>musique</code>. Ce bouton identifie tous les fichiers, nettoie les tags, télécharge les paroles <code>.lrc</code> (LRCLIB), range en <code>Artiste/Album/</code>, ouvre les permissions SMB pour tous et lance le scan Navidrome.</p>
+        <h3 style="margin-top:0;">1. Moteur Spotify (Playlists Automatiques)</h3>
+        <p class="track-meta">Le moteur tourne en arrière-plan 24h/24 (détection de skips via Symfonium, anti-fatigue, contexte horaire, bannissement 1 étoile) et met à jour automatiquement tes playlists Daily Mix, Conduite, Chill, Nouveautés, Pépites et Décennies.</p>
+        <button id="autoPlBtn" class="btn">Mettre à jour les playlists maintenant</button>
+        <div class="progress-wrap"><div id="plBar" class="progress-bar"></div><div id="plPct" class="progress-pct">0%</div></div>
+        <div id="plLog" class="log">Prêt</div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">2. Ranger le dataset MUSIQUE (SMB + Watchdog actif)</h3>
+        <p class="track-meta">Saute les fichiers déjà tagués, enrichit les genres manquants, télécharge pochettes HD & paroles LRCLIB, applique ReplayGain et ouvre les permissions SMB pour tous.</p>
         <button id="organizeBtn" class="btn">Ranger tout le dataset MUSIQUE</button>
-        <div class="progress-wrap">
-          <div id="orgBar" class="progress-bar"></div>
-          <div id="orgPct" class="progress-pct">0%</div>
-        </div>
+        <div class="progress-wrap"><div id="orgBar" class="progress-bar"></div><div id="orgPct" class="progress-pct">0%</div></div>
         <div id="orgLog" class="log">Prêt</div>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">2. Analyser la bibliothèque (BPM & Énergie)</h3>
-        <p class="track-meta">Calcule le BPM et l'énergie de tous les morceaux de <code>/music</code> et synchronise leurs IDs avec Navidrome pour l'AI DJ.</p>
+        <h3 style="margin-top:0;">3. Analyser la bibliothèque (BPM, Énergie, Camelot & Synchro)</h3>
+        <p class="track-meta">Calcule BPM, énergie, tonalité harmonique (Camelot), audit qualité et synchronise tes écoutes/favoris/étoiles depuis Navidrome.</p>
         <button id="analyzeBtn" class="btn">Scanner & Analyser</button>
-        <div class="progress-wrap">
-          <div id="anBar" class="progress-bar"></div>
-          <div id="anPct" class="progress-pct">0%</div>
-        </div>
+        <div class="progress-wrap"><div id="anBar" class="progress-bar"></div><div id="anPct" class="progress-pct">0%</div></div>
         <div id="analyzeLog" class="log">Prêt</div>
       </div>
     </section>
 
-    <!-- ONGLET BIBLIOTHEQUE -->
+    <!-- BIBLIOTHEQUE & RADIO -->
     <section id="tab-library" class="panel">
       <div class="card">
         <input id="searchInput" type="text" placeholder="Rechercher un artiste, titre, genre..." />
+        <div id="radioLog" class="log"></div>
         <ul id="libraryList" class="track-list"></ul>
+      </div>
+    </section>
+
+    <!-- AUDIT & DOUBLONS -->
+    <section id="tab-audit" class="panel">
+      <div class="card">
+        <h3 style="margin-top:0;">Doublons détectés</h3>
+        <ul id="dupList" class="track-list"></ul>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Qualité faible (&lt; 128 kbps) & Fichiers corrompus</h3>
+        <ul id="qualList" class="track-list"></ul>
+      </div>
+    </section>
+
+    <!-- WRAPPED -->
+    <section id="tab-wrapped" class="panel">
+      <div class="card">
+        <div class="row" style="margin-top:0;margin-bottom:14px;">
+          <h3 style="margin:0;flex:1;">Mon Wrapped Personnel</h3>
+          <button class="btn btn-sm" onclick="loadWrapped(30)">30 jours</button>
+          <button class="btn btn-sm" onclick="loadWrapped(365)">Annuel</button>
+        </div>
+        <div id="wrappedStats" class="grid-stats"></div>
+        <h4>Top Affinité / Écoutes</h4>
+        <ul id="wrappedTop" class="track-list"></ul>
+        <h4>Titres les plus skippés / bannis (1★)</h4>
+        <ul id="wrappedSkipped" class="track-list"></ul>
       </div>
     </section>
   </main>

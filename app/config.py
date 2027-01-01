@@ -13,3 +13,6 @@ ACOUSTID_API_KEY = os.getenv("ACOUSTID_API_KEY", "")
 MUSIC_DIR = os.getenv("MUSIC_DIR", "/music")
 DATA_DIR = os.getenv("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "library.db")
+
+AUTO_WATCH_SMB = os.getenv("AUTO_WATCH_SMB", "true").lower() == "true"
+AUTO_PLAYLIST_HOURS = int(os.getenv("AUTO_PLAYLIST_HOURS", "6"))
