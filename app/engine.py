@@ -137,25 +137,27 @@ async def generate_auto_playlists():
         await nd.create_or_replace_playlist("🔥 AI Daily Mix", [t["navidrome_id"] for t in daily_sorted])
         created.append(f"Daily Mix ({len(daily_sorted)})")
 
-        # 2. Conduite / Énergie (complète jusqu'à 25 si seuils stricts trop étroits)
+        # 2. Conduite / Énergie (exclut les ballades lentes/mélancoliques)
         update_task("playlists", 2, 6, "Création de 🚗 Conduite & Énergie...")
-        drive = [t for t in tracks if (t.get("bpm", 0) >= 115 and t.get("energy", 0) >= 0.5)]
-        if len(drive) < 20:
-            drive = sorted(tracks, key=lambda t: (t.get("energy", 0) * 2 + (t.get("bpm", 0) / 180.0)), reverse=True)[:25]
-        else:
-            drive = sorted(drive, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
+        drive = [
+            t for t in tracks
+            if t.get("mood") in ("Club / Dance", "Énergique / Route")
+            or (t.get("energy", 0) >= 0.50 and t.get("danceability", 0) >= 0.34)
+        ]
+        drive = sorted(drive, key=lambda t: (t.get("affinity_score", 0) + t.get("energy", 0) * 3), reverse=True)[:25]
         if drive:
             drive = harmonic_and_energy_sort(drive, "curve")
             await nd.create_or_replace_playlist("🚗 AI Conduite & Énergie", [t["navidrome_id"] for t in drive])
             created.append(f"Conduite ({len(drive)})")
 
-        # 3. Chill / Fond sonore (complète jusqu'à 25 si seuils stricts trop étroits)
+        # 3. Chill / Fond sonore (exclut Club / Dance)
         update_task("playlists", 3, 6, "Création de 🌙 Chill & Fond sonore...")
-        chill = [t for t in tracks if (0 < t.get("bpm", 0) <= 108 and t.get("energy", 0) <= 0.55)]
-        if len(chill) < 20:
-            chill = sorted(tracks, key=lambda t: (t.get("energy", 0.5) * 2 + (t.get("bpm", 120) / 180.0)))[:25]
-        else:
-            chill = sorted(chill, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
+        chill = [
+            t for t in tracks
+            if t.get("mood") in ("Chill / Détente", "Mélancolique / Calme")
+            or (t.get("energy", 1) <= 0.50 and t.get("danceability", 1) <= 0.52)
+        ]
+        chill = sorted(chill, key=lambda t: (t.get("affinity_score", 0) - t.get("energy", 0) * 2), reverse=True)[:25]
         if chill:
             chill = harmonic_and_energy_sort(chill, "energy_asc")
             await nd.create_or_replace_playlist("🌙 AI Chill & Fond sonore", [t["navidrome_id"] for t in chill])
@@ -217,7 +219,6 @@ async def periodic_playlists_loop():
 
 
 async def periodic_lyrics_loop():
-    """Télécharge automatiquement les paroles .lrc manquantes 2 min après démarrage puis toutes les 24h."""
     await asyncio.sleep(120)
     while True:
         try:

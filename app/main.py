@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.config import MUSIC_DIR
+from app.config import MUSIC_DIR, CURRENT_ANALYSIS_VERSION
 from app.database import init_db, get_all_tracks, get_track_by_id
 from app.organizer import organize_music_dataset, download_missing_lyrics
 from app.analyzer import scan_and_analyze_library
@@ -18,7 +18,7 @@ from app.audit import get_library_audit, get_wrapped_stats
 from app.navidrome import NavidromeClient
 from app.progress import TASKS
 
-app = FastAPI(title="Navidrome AI Studio v4")
+app = FastAPI(title="Navidrome AI Studio v5")
 _WATCHER = None
 
 
@@ -55,7 +55,7 @@ async def get_status():
         "navidrome_connected": nd_ok,
         "tracks_count": len(tracks),
         "synced_count": sum(1 for t in tracks if t.get("navidrome_id")),
-        "analyzed_count": sum(1 for t in tracks if t["analyzed"] == 1),
+        "v5_analyzed_count": sum(1 for t in tracks if t.get("analysis_version", 0) >= CURRENT_ANALYSIS_VERSION),
         "lyrics_count": sum(1 for t in tracks if t["has_lyrics"] == 1),
         "watcher_active": _WATCHER is not None,
     }

@@ -54,34 +54,51 @@ def harmonic_and_energy_sort(tracks: List[Dict[str, Any]], mode: str = "curve") 
 def fallback_rules(prompt: str) -> Dict[str, Any]:
     p = prompt.lower()
     criteria = {
-        "playlist_name": f"AI Mix - {prompt[:26].strip().title()}",
+        "playlist_name": f"AI Mix - {prompt.strip()[:30].rstrip(' ,.-').title()}",
         "bpm_min": 60, "bpm_max": 200,
         "energy_min": 0.0, "energy_max": 1.0,
+        "dance_min": 0.0, "dance_max": 1.0,
+        "exclude_moods": [],
         "year_min": 0, "year_max": 9999,
         "prefer_favorites": False,
         "keywords": [],
         "sort_order": "curve",
     }
-    if any(w in p for w in ["conduire", "route", "dynamique", "sport", "cardio", "boost", "energie"]):
-        criteria.update({"bpm_min": 115, "bpm_max": 175, "energy_min": 0.55, "energy_max": 1.0})
-    elif any(w in p for w in ["boite", "boîte", "club", "soirée", "soiree", "fête", "danser", "electro"]):
+    if any(w in p for w in ["boite", "boîte", "club", "soirée", "soiree", "fête", "danser", "electro"]):
         criteria.update({
-            "bpm_min": 118, "bpm_max": 145, "energy_min": 0.6, "energy_max": 1.0,
-            "keywords": ["electro", "house", "dance", "techno", "pop", "club", "edm"],
+            "playlist_name": "AI Mix - Boîte de Nuit",
+            "bpm_min": 114, "bpm_max": 148,
+            "energy_min": 0.50, "energy_max": 1.0,
+            "dance_min": 0.50, "dance_max": 1.0,
+            "exclude_moods": ["Mélancolique / Calme", "Chill / Détente"],
+            "keywords": ["electro", "house", "dance", "techno", "club", "edm", "disco", "remix"],
+        })
+    elif any(w in p for w in ["conduire", "route", "dynamique", "sport", "cardio", "boost", "energie", "rock"]):
+        criteria.update({
+            "playlist_name": "AI Mix - Conduite Dynamique",
+            "bpm_min": 102, "bpm_max": 175,
+            "energy_min": 0.48, "energy_max": 1.0,
+            "dance_min": 0.32, "dance_max": 1.0,
+            "exclude_moods": ["Mélancolique / Calme"],
+            "keywords": ["rock", "pop", "electro", "dance", "indie", "funk", "disco", "u2"],
         })
     elif any(w in p for w in ["fond", "calme", "chill", "travail", "dodo", "nuit", "doux", "relax"]):
         criteria.update({
-            "bpm_min": 50, "bpm_max": 108, "energy_min": 0.0, "energy_max": 0.5,
+            "playlist_name": "AI Mix - Chill & Fond Sonore",
+            "bpm_min": 45, "bpm_max": 112,
+            "energy_min": 0.0, "energy_max": 0.54,
+            "dance_min": 0.0, "dance_max": 0.56,
+            "exclude_moods": ["Club / Dance"],
             "sort_order": "energy_asc",
         })
     if any(w in p for w in ["récent", "recent", "nouveau", "moment", "2024", "2025", "2026", "2027"]):
-        criteria["year_min"] = 2023
+        criteria["year_min"] = 2022
     m_dec = re.search(r"(19[789]0|20[012]0)", p)
     if m_dec:
         y = int(m_dec.group(1))
         criteria["year_min"] = y
         criteria["year_max"] = y + 9
-    if any(w in p for w in ["préféré", "prefere", "favori", "top", "meilleur"]):
+    if any(w in p for w in ["préféré", "prefere", "favori", "top", "meilleur", "grand"]):
         criteria["prefer_favorites"] = True
     return criteria
 
@@ -92,8 +109,8 @@ async def parse_prompt_with_llm(prompt: str) -> Dict[str, Any]:
     system_msg = (
         "Tu es un DJ expert. Convertis la demande en JSON strict avec ces clés : "
         "playlist_name (string court), bpm_min (int), bpm_max (int), "
-        "energy_min (float 0-1), energy_max (float 0-1), year_min (int, 0 si aucun), "
-        "year_max (int, 9999 si aucun), prefer_favorites (bool), "
+        "energy_min (float 0-1), energy_max (float 0-1), dance_min (float 0-1), dance_max (float 0-1), "
+        "year_min (int, 0 si aucun), year_max (int, 9999 si aucun), prefer_favorites (bool), "
         "keywords (liste de genres/artistes), sort_order ('curve', 'bpm_desc', ou 'energy_asc'). "
         "Réponds UNIQUEMENT avec le JSON."
     )
@@ -121,50 +138,71 @@ async def parse_prompt_with_llm(prompt: str) -> Dict[str, Any]:
 
 async def generate_mix(prompt: str, limit: int = 20) -> Dict[str, Any]:
     criteria = await parse_prompt_with_llm(prompt)
-    tracks = [t for t in get_all_tracks() if t.get("rating", 0) != 1 and not t.get("corrupted")]
+    all_valid = [t for t in get_all_tracks() if t.get("rating", 0) != 1 and not t.get("corrupted")]
 
     bpm_min = criteria.get("bpm_min", 60)
     bpm_max = criteria.get("bpm_max", 200)
     en_min = criteria.get("energy_min", 0.0)
     en_max = criteria.get("energy_max", 1.0)
+    dance_min = criteria.get("dance_min", 0.0)
+    dance_max = criteria.get("dance_max", 1.0)
+    exclude_moods = set(criteria.get("exclude_moods", []))
     y_min = criteria.get("year_min", 0)
     y_max = criteria.get("year_max", 9999)
     prefer_fav = criteria.get("prefer_favorites", False)
     keywords = [k.lower() for k in criteria.get("keywords", [])]
 
-    scored: List[tuple] = []
-    for t in tracks:
-        score = float(t.get("affinity_score", 0.0)) * 0.4
+    # Filtrage éliminatoire strict (évite les ballades dans Boîte de nuit / Conduite)
+    filtered = []
+    for t in all_valid:
+        mood = t.get("mood", "")
         bpm = t.get("bpm", 0) or 0
         energy = t.get("energy", 0.5) or 0.5
+        dance = t.get("danceability", 0.5) or 0.5
+        if mood in exclude_moods:
+            continue
+        if dance < dance_min - 0.05 or dance > dance_max + 0.05:
+            continue
+        if energy < en_min - 0.05 or energy > en_max + 0.05:
+            continue
+        if bpm > 0 and (bpm < bpm_min - 8 or bpm > bpm_max + 12):
+            continue
+        filtered.append(t)
+
+    # Si le filtre strict laisse très peu de pistes (< 5), on élargit légèrement sans reprendre les moods exclus
+    pool = filtered if len(filtered) >= 5 else [t for t in all_valid if t.get("mood", "") not in exclude_moods]
+
+    scored: List[tuple] = []
+    for t in pool:
+        # Bonus naturel pour tes titres aimés/écoutés afin de faire ressortir tes meilleurs sons
+        score = float(t.get("affinity_score", 0.0)) * 0.5
+        score += min(3.0, (t.get("play_count", 0) or 0) * 0.25)
+        if t.get("starred"):
+            score += 2.5
+
+        bpm = t.get("bpm", 0) or 0
+        energy = t.get("energy", 0.5) or 0.5
+        dance = t.get("danceability", 0.5) or 0.5
         year_str = str(t.get("year", "") or "")
         year = int(year_str[:4]) if year_str[:4].isdigit() else 0
         text_blob = f"{t.get('genre','')} {t.get('artist','')} {t.get('title','')} {t.get('album','')}".lower()
 
         if bpm_min <= bpm <= bpm_max:
             score += 3.0
-        else:
-            dist = min(abs(bpm - bpm_min), abs(bpm - bpm_max))
-            score += max(0.0, 2.0 - dist / 25.0)
-
         if en_min <= energy <= en_max:
             score += 3.0
-        else:
-            dist = min(abs(energy - en_min), abs(energy - en_max))
-            score += max(0.0, 2.0 - dist * 4.0)
+        if dance_min <= dance <= dance_max:
+            score += 3.5
 
         if y_min > 0 or y_max < 9999:
-            if y_min <= year <= y_max:
-                score += 4.0
-            else:
-                score -= 2.0
+            score += 4.0 if (y_min <= year <= y_max) else -3.0
 
         if prefer_fav:
-            score += (t.get("play_count", 0) * 0.3) + (3.0 if t.get("starred") else 0.0)
+            score += (t.get("play_count", 0) * 0.4) + (4.0 if t.get("starred") else 0.0)
 
         for kw in keywords:
             if kw in text_blob:
-                score += 2.5
+                score += 2.0
 
         scored.append((score, t))
 
@@ -190,19 +228,23 @@ def generate_radio_for_track(track_id: int, limit: int = 20) -> Dict[str, Any]:
     ]
     s_bpm = seed.get("bpm", 120) or 120
     s_en = seed.get("energy", 0.5) or 0.5
+    s_da = seed.get("danceability", 0.5) or 0.5
     s_br = seed.get("brightness", 0.5) or 0.5
     s_genre = (seed.get("genre") or "").lower()
     s_key = seed.get("camelot_key", "")
+    s_mood = seed.get("mood", "")
 
     scored = []
     for t in tracks:
         bpm_diff = abs((t.get("bpm", 120) or 120) - s_bpm) / 20.0
         en_diff = abs((t.get("energy", 0.5) or 0.5) - s_en) * 5.0
-        br_diff = abs((t.get("brightness", 0.5) or 0.5) - s_br) * 3.0
-        key_diff = camelot_distance(s_key, t.get("camelot_key", "")) * 0.6
+        da_diff = abs((t.get("danceability", 0.5) or 0.5) - s_da) * 5.0
+        br_diff = abs((t.get("brightness", 0.5) or 0.5) - s_br) * 2.5
+        key_diff = camelot_distance(s_key, t.get("camelot_key", "")) * 0.5
+        mood_bonus = -1.5 if s_mood and t.get("mood") == s_mood else 0.0
         genre_bonus = -1.5 if s_genre and s_genre in (t.get("genre") or "").lower() else 0.0
         aff_bonus = -float(t.get("affinity_score", 0.0)) * 0.15
-        dist = bpm_diff + en_diff + br_diff + key_diff + genre_bonus + aff_bonus
+        dist = bpm_diff + en_diff + da_diff + br_diff + key_diff + mood_bonus + genre_bonus + aff_bonus
         scored.append((dist, t))
 
     scored.sort(key=lambda x: x[0])

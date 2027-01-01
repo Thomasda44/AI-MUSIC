@@ -6,7 +6,7 @@ async function loadStatus() {
   const data = await res.json();
   const badge = document.getElementById('statusBadge');
   badge.textContent = data.navidrome_connected
-    ? `Navidrome OK • ${data.synced_count}/${data.tracks_count} reliés • ${data.lyrics_count} LRC`
+    ? `Navidrome OK • ${data.synced_count}/${data.tracks_count} reliés • v5: ${data.v5_analyzed_count} • ${data.lyrics_count} LRC`
     : `Navidrome non relié • ${data.tracks_count} titres`;
   if (data.navidrome_connected) badge.classList.add('ok');
 }
@@ -56,10 +56,10 @@ function renderLibrary(tracks) {
         <div class="track-meta">${t.artist || 'Inconnu'} • ${t.album || ''} ${t.year ? '('+t.year+')' : ''}</div>
       </div>
       <div>
+        ${t.mood ? `<span class="pill pill-mood">${t.mood}</span>` : ''}
         <span class="pill">${Math.round(t.bpm || 0)} BPM</span>
         ${t.camelot_key ? `<span class="pill">${t.camelot_key}</span>` : ''}
         ${t.has_lyrics ? '<span class="pill">LRC</span>' : ''}
-        <span class="pill">Score ${t.affinity_score || 0}</span>
         <button class="btn btn-sm" onclick="startRadio(${t.id})">📻 Radio</button>
       </div>
     </li>
@@ -72,12 +72,12 @@ async function startRadio(trackId) {
   const res = await fetch('/api/radio', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ track_id: trackId, limit: 20, push_to_navidrome: true })
+    body: JSON.stringify({ track_id: trackId, limit: 25, push_to_navidrome: true })
   });
   const data = await res.json();
   log.textContent = data.pushed_to_navidrome
     ? `Playlist "${data.playlist_name}" (${data.pushed_count} titres) envoyée dans Symfonium !`
-    : `Radio générée localement, mais 0 titre relié à Navidrome (lance Scanner & Analyser).`;
+    : `Radio générée localement, mais 0 titre relié à Navidrome (lance Scanner & Recalculer).`;
 }
 
 async function loadAudit() {
@@ -162,7 +162,7 @@ document.getElementById('generateBtn').addEventListener('click', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt,
-      limit: parseInt(document.getElementById('limitInput').value, 10) || 20,
+      limit: parseInt(document.getElementById('limitInput').value, 10) || 25,
       push_to_navidrome: document.getElementById('pushCheck').checked
     })
   });
@@ -170,7 +170,7 @@ document.getElementById('generateBtn').addEventListener('click', async () => {
   if (data.pushed_to_navidrome) {
     log.textContent = `Playlist "${data.playlist_name}" (${data.pushed_count} titres) créée dans Navidrome ! Ouvre Symfonium.`;
   } else if (document.getElementById('pushCheck').checked) {
-    log.textContent = `Mix généré (${data.tracks.length} titres), mais non envoyé à Navidrome (0 titre relié : lance Scanner & Analyser).`;
+    log.textContent = `Mix généré (${data.tracks.length} titres), mais non envoyé à Navidrome (0 titre relié : lance Scanner & Recalculer).`;
   } else {
     log.textContent = `Mix généré (${data.tracks.length} titres).`;
   }
@@ -178,7 +178,11 @@ document.getElementById('generateBtn').addEventListener('click', async () => {
   document.getElementById('mixTracks').innerHTML = data.tracks.map(t => `
     <li class="track-item">
       <div><strong>${t.title}</strong><div class="track-meta">${t.artist}</div></div>
-      <div><span class="pill">${Math.round(t.bpm || 0)} BPM</span>${t.camelot_key ? `<span class="pill">${t.camelot_key}</span>` : ''}</div>
+      <div>
+        ${t.mood ? `<span class="pill pill-mood">${t.mood}</span>` : ''}
+        <span class="pill">${Math.round(t.bpm || 0)} BPM</span>
+        ${t.camelot_key ? `<span class="pill">${t.camelot_key}</span>` : ''}
+      </div>
     </li>
   `).join('');
   document.getElementById('mixResult').style.display = 'block';
@@ -204,7 +208,7 @@ document.getElementById('lyricsBtn').addEventListener('click', async () => {
 document.getElementById('searchInput').addEventListener('input', (e) => {
   const q = e.target.value.toLowerCase();
   renderLibrary(allTracks.filter(t =>
-    `${t.title} ${t.artist} ${t.album} ${t.genre}`.toLowerCase().includes(q)
+    `${t.title} ${t.artist} ${t.album} ${t.genre} ${t.mood}`.toLowerCase().includes(q)
   ));
 });
 

@@ -19,7 +19,7 @@ from app.database import get_track_by_path, mark_lyrics_status
 from app.navidrome import NavidromeClient
 from app.progress import start_task, update_task, finish_task
 
-musicbrainzngs.set_useragent("NavidromeAIStudio", "4.0", "https://localhost")
+musicbrainzngs.set_useragent("NavidromeAIStudio", "5.0", "https://localhost")
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
 
@@ -276,7 +276,6 @@ async def fetch_cover_hd(release_id: str) -> Optional[bytes]:
 
 
 async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
-    """Télécharge les paroles synchronisées (.lrc) via LRCLIB : /api/get puis secours /api/search."""
     title = (meta.get("title") or "").strip()
     artist = (meta.get("artist") or "").strip()
     if not title or artist == "Artiste Inconnu":
@@ -297,7 +296,6 @@ async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
                 if lrc:
                     return lrc
 
-            # Secours par recherche souple (nettoie feat., remix, parenthèses)
             clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", title).strip()
             clean_artist = re.split(r"[,&]|feat\.?|ft\.?", artist, flags=re.I)[0].strip()
             search_resp = await client.get(
@@ -307,7 +305,6 @@ async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
             if search_resp.status_code == 200:
                 items = search_resp.json()
                 if isinstance(items, list) and items:
-                    # Privilégie les paroles synchronisées
                     for it in items:
                         if it.get("syncedLyrics"):
                             return it["syncedLyrics"]
@@ -452,11 +449,10 @@ async def organize_music_dataset():
 
 
 async def download_missing_lyrics(force: bool = False):
-    """Scanne tout /music et télécharge automatiquement les fichiers .lrc manquants."""
     os.umask(0)
     os.makedirs(MUSIC_DIR, exist_ok=True)
     now = int(time.time())
-    retry_delay = 14 * 86400  # Ne retente pas les introuvables avant 14 jours sauf si force=True
+    retry_delay = 14 * 86400
 
     missing_files: List[tuple] = []
     for root, dirs, files in os.walk(MUSIC_DIR):

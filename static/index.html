@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Navidrome AI Studio v4</title>
+  <title>Navidrome AI Studio v5</title>
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <header>
-    <h1>Navidrome AI Studio v4</h1>
+    <h1>Navidrome AI Studio v5</h1>
     <span id="statusBadge" class="badge">Connexion...</span>
   </header>
 
@@ -33,7 +33,7 @@
           <button class="chip" data-prompt="Mes sons préférés et récents">Préférés & Récents</button>
         </div>
         <div class="row">
-          <label>Titres : <input id="limitInput" type="number" value="20" min="5" max="100" style="width:65px;background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:6px;" /></label>
+          <label>Titres : <input id="limitInput" type="number" value="25" min="5" max="100" style="width:65px;background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:6px;" /></label>
           <label><input id="pushCheck" type="checkbox" checked /> Envoyer vers Navidrome (Symfonium)</label>
           <button id="generateBtn" class="btn">Générer le mix</button>
         </div>
@@ -48,7 +48,15 @@
     <!-- BIBLIOTHECAIRE -->
     <section id="tab-organizer" class="panel">
       <div class="card">
-        <h3 style="margin-top:0;">1. Moteur de Playlists Automatiques</h3>
+        <h3 style="margin-top:0;">1. Analyser & Recalculer en v5 (BPM, Dansabilité, Humeurs & Synchro)</h3>
+        <p class="track-meta">Recalcule automatiquement tous les titres qui n'ont pas encore l'analyse v5 (anti-double-tempo, séparation percussive HPSS, humeur, tonalité Camelot) et relie les IDs/écoutes/étoiles Navidrome.</p>
+        <button id="analyzeBtn" class="btn">Scanner & Recalculer (v5)</button>
+        <div class="progress-wrap"><div id="anBar" class="progress-bar"></div><div id="anPct" class="progress-pct">0%</div></div>
+        <div id="analyzeLog" class="log">Prêt</div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">2. Moteur de Playlists Automatiques</h3>
         <p class="track-meta">Tourne en arrière-plan 24h/24 (détection de skips Symfonium, anti-fatigue, contexte horaire, bannissement 1★) et actualise tes playlists Daily Mix, Conduite, Chill, Nouveautés, Pépites et Décennies.</p>
         <button id="autoPlBtn" class="btn">Mettre à jour les playlists maintenant</button>
         <div class="progress-wrap"><div id="plBar" class="progress-bar"></div><div id="plPct" class="progress-pct">0%</div></div>
@@ -56,19 +64,11 @@
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">2. Paroles automatiques (.lrc via LRCLIB)</h3>
+        <h3 style="margin-top:0;">3. Paroles automatiques (.lrc via LRCLIB)</h3>
         <p class="track-meta">Tourne automatiquement en arrière-plan (au démarrage + toutes les 24h) pour récupérer toutes les paroles synchronisées manquantes avec permissions SMB ouvertes.</p>
         <button id="lyricsBtn" class="btn">Télécharger les paroles manquantes maintenant</button>
         <div class="progress-wrap"><div id="lyrBar" class="progress-bar"></div><div id="lyrPct" class="progress-pct">0%</div></div>
         <div id="lyrLog" class="log">Prêt</div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin-top:0;">3. Analyser & Synchroniser avec Navidrome</h3>
-        <p class="track-meta">Calcule BPM, énergie, tonalité Camelot, audit qualité et relie tous tes fichiers à leurs IDs, écoutes, favoris et étoiles Navidrome.</p>
-        <button id="analyzeBtn" class="btn">Scanner & Analyser</button>
-        <div class="progress-wrap"><div id="anBar" class="progress-bar"></div><div id="anPct" class="progress-pct">0%</div></div>
-        <div id="analyzeLog" class="log">Prêt</div>
       </div>
 
       <div class="card">
@@ -83,7 +83,7 @@
     <!-- BIBLIOTHEQUE & RADIO -->
     <section id="tab-library" class="panel">
       <div class="card">
-        <input id="searchInput" type="text" placeholder="Rechercher un artiste, titre, genre..." />
+        <input id="searchInput" type="text" placeholder="Rechercher un artiste, titre, genre, humeur..." />
         <div id="radioLog" class="log"></div>
         <ul id="libraryList" class="track-list"></ul>
       </div>

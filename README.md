@@ -1,6 +1,5 @@
-# Navidrome AI Studio v4 (TrueNAS + Symfonium)
+# Navidrome AI Studio v5 (TrueNAS + Symfonium)
 
-- **Synchro Navidrome corrigée (3 niveaux)** : correspondance par chemin exact, puis par nom de fichier, puis par Artiste + Titre (résout les playlists à 3–5 pistes et l'envoi AI DJ).
-- **Téléchargement automatique des paroles manquantes (`.lrc`)** : tourne tout seul en arrière-plan (démarrage + toutes les 24h) avec double recherche LRCLIB (`/api/get` + `/api/search`) et permissions SMB `666`, plus un bouton manuel avec barre de progression.
-- **Moteur d'apprentissage 24h/24** : détection de skips via `getNowPlaying`, anti-fatigue, contexte horaire, boule de neige artiste/genre, bannissement 1★ Symfonium, playlists auto (25 titres garantis) avec courbe d'énergie + roue de Camelot.
-- **Bibliothécaire zéro-clic** : watchdog SMB, saut des fichiers déjà tagués, pochettes HD, ReplayGain, audit qualité/doublons et Wrapped.
+- **Analyse audio v5 (Recalcul automatique)** : séparation harmonique/percussive (HPSS) pour mesurer la vraie **dansabilité**, correction anti-double-tempo du BPM, énergie dynamique réelle, tonalité Camelot et classification automatique d'**humeur** (*Club / Dance*, *Énergique / Route*, *Groove / Pop*, *Chill / Détente*, *Mélancolique / Calme*).
+- **Filtres stricts AI DJ** : exclut les ballades lentes des mixes *Boîte de nuit* et *Conduite*, intègre le Rock/Pop dynamique (ex. U2) dans *Conduite* et privilégie tes favoris/écoutes.
+- **Synchro Navidrome 3 niveaux** + **Paroles `.lrc` automatiques** + **Moteur de skips 24h/24** + **Watchdog SMB**.

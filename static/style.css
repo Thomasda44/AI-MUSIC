@@ -60,6 +60,7 @@ textarea, input[type="text"] {
 }
 .track-meta { font-size: 0.82rem; color: var(--muted); }
 .pill { font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; background: var(--bg); color: var(--muted); margin-left: 4px; }
+.pill-mood { background: rgba(99, 102, 241, 0.22); color: #c7d2fe; }
 .log { font-size: 0.9rem; color: var(--success); margin-top: 10px; }
 .progress-wrap {
   margin-top: 12px; background: var(--bg); border: 1px solid var(--border);

@@ -27,8 +27,11 @@ def init_db():
                 duration REAL DEFAULT 0,
                 bpm REAL DEFAULT 0,
                 energy REAL DEFAULT 0,
+                danceability REAL DEFAULT 0,
                 brightness REAL DEFAULT 0,
                 camelot_key TEXT DEFAULT '',
+                mood TEXT DEFAULT '',
+                analysis_version INTEGER DEFAULT 0,
                 bitrate INTEGER DEFAULT 0,
                 corrupted INTEGER DEFAULT 0,
                 replaygain TEXT DEFAULT '',
@@ -63,7 +66,10 @@ def init_db():
         """)
         existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)").fetchall()}
         new_cols = {
+            "danceability": "REAL DEFAULT 0",
             "camelot_key": "TEXT DEFAULT ''",
+            "mood": "TEXT DEFAULT ''",
+            "analysis_version": "INTEGER DEFAULT 0",
             "bitrate": "INTEGER DEFAULT 0",
             "corrupted": "INTEGER DEFAULT 0",
             "replaygain": "TEXT DEFAULT ''",
@@ -87,8 +93,9 @@ def init_db():
 def upsert_track(data: Dict[str, Any]):
     defaults = {
         "navidrome_id": None, "title": "", "artist": "", "album": "", "genre": "",
-        "year": "", "duration": 0.0, "bpm": 0.0, "energy": 0.5, "brightness": 0.5,
-        "camelot_key": "", "bitrate": 0, "corrupted": 0, "replaygain": "",
+        "year": "", "duration": 0.0, "bpm": 0.0, "energy": 0.5, "danceability": 0.5,
+        "brightness": 0.5, "camelot_key": "", "mood": "", "analysis_version": 0,
+        "bitrate": 0, "corrupted": 0, "replaygain": "",
         "has_lyrics": 0, "has_cover": 0, "analyzed": 0, "added_at": int(time.time()),
     }
     defaults.update(data)
@@ -96,12 +103,14 @@ def upsert_track(data: Dict[str, Any]):
         conn.execute("""
             INSERT INTO tracks (
                 file_path, navidrome_id, title, artist, album, genre, year,
-                duration, bpm, energy, brightness, camelot_key, bitrate, corrupted,
-                replaygain, has_lyrics, has_cover, analyzed, added_at
+                duration, bpm, energy, danceability, brightness, camelot_key, mood,
+                analysis_version, bitrate, corrupted, replaygain,
+                has_lyrics, has_cover, analyzed, added_at
             ) VALUES (
                 :file_path, :navidrome_id, :title, :artist, :album, :genre, :year,
-                :duration, :bpm, :energy, :brightness, :camelot_key, :bitrate, :corrupted,
-                :replaygain, :has_lyrics, :has_cover, :analyzed, :added_at
+                :duration, :bpm, :energy, :danceability, :brightness, :camelot_key, :mood,
+                :analysis_version, :bitrate, :corrupted, :replaygain,
+                :has_lyrics, :has_cover, :analyzed, :added_at
             )
             ON CONFLICT(file_path) DO UPDATE SET
                 navidrome_id = COALESCE(excluded.navidrome_id, tracks.navidrome_id),
@@ -112,9 +121,12 @@ def upsert_track(data: Dict[str, Any]):
                 year = CASE WHEN excluded.year != '' THEN excluded.year ELSE tracks.year END,
                 duration = excluded.duration,
                 bpm = CASE WHEN excluded.bpm > 0 THEN excluded.bpm ELSE tracks.bpm END,
-                energy = CASE WHEN excluded.energy > 0 THEN excluded.energy ELSE tracks.energy END,
-                brightness = CASE WHEN excluded.brightness > 0 THEN excluded.brightness ELSE tracks.brightness END,
+                energy = excluded.energy,
+                danceability = excluded.danceability,
+                brightness = excluded.brightness,
                 camelot_key = CASE WHEN excluded.camelot_key != '' THEN excluded.camelot_key ELSE tracks.camelot_key END,
+                mood = CASE WHEN excluded.mood != '' THEN excluded.mood ELSE tracks.mood END,
+                analysis_version = MAX(tracks.analysis_version, excluded.analysis_version),
                 bitrate = CASE WHEN excluded.bitrate > 0 THEN excluded.bitrate ELSE tracks.bitrate END,
                 corrupted = excluded.corrupted,
                 replaygain = CASE WHEN excluded.replaygain != '' THEN excluded.replaygain ELSE tracks.replaygain END,
@@ -137,7 +149,6 @@ def sync_navidrome_metadata(
     clean_path = file_path.replace("\\", "/").lstrip("/")
     filename = os.path.basename(clean_path)
     with get_conn() as conn:
-        # 1. Correspondance par chemin exact
         cur = conn.execute(
             """
             UPDATE tracks
@@ -146,7 +157,6 @@ def sync_navidrome_metadata(
             """,
             (navidrome_id, play_count, starred, rating, clean_path),
         )
-        # 2. Secours : par nom de fichier
         if cur.rowcount == 0 and filename:
             cur = conn.execute(
                 """
@@ -156,7 +166,6 @@ def sync_navidrome_metadata(
                 """,
                 (navidrome_id, play_count, starred, rating, filename, f"%/{filename}"),
             )
-        # 3. Secours : par Artiste + Titre (insensible à la casse)
         if cur.rowcount == 0 and title and artist:
             cur = conn.execute(
                 """

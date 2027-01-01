@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Dict, List, Any
 import librosa
 import numpy as np
-from app.config import MUSIC_DIR
+from app.config import MUSIC_DIR, CURRENT_ANALYSIS_VERSION
 from app.database import (
     get_track_by_path, upsert_track, sync_navidrome_metadata, prune_missing_tracks
 )
@@ -38,27 +38,77 @@ def detect_camelot_key(y: np.ndarray, sr: int) -> str:
         return ""
 
 
+def classify_mood(bpm: float, energy: float, danceability: float, brightness: float, camelot: str) -> str:
+    is_minor = camelot.endswith("A")
+    if danceability >= 0.56 and energy >= 0.52 and 112 <= bpm <= 148:
+        return "Club / Dance"
+    if energy >= 0.52 and danceability >= 0.34 and bpm >= 100:
+        return "Énergique / Route"
+    if energy < 0.45 and (is_minor or brightness < 0.42 or danceability < 0.30):
+        return "Mélancolique / Calme"
+    if energy < 0.52 and danceability < 0.55:
+        return "Chill / Détente"
+    return "Groove / Pop"
+
+
 def analyze_audio_features(file_path: str) -> Dict[str, Any]:
+    """Analyse v5 : séparation harmonique/percussive (HPSS), anti-double-tempo BPM, dansabilité et humeur."""
     try:
-        y, sr = librosa.load(file_path, sr=22050, mono=True, offset=20.0, duration=45.0)
-        if len(y) < sr * 5:
+        y, sr = librosa.load(file_path, sr=22050, mono=True, offset=25.0, duration=45.0)
+        if len(y) < sr * 8:
             y, sr = librosa.load(file_path, sr=22050, mono=True, duration=45.0)
-        tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
+
+        # Séparation Harmonique / Percussive pour distinguer une vraie batterie d'une ballade chantée fort
+        y_harm, y_perc = librosa.effects.hpss(y)
+        rms_total = float(np.mean(librosa.feature.rms(y=y)))
+        rms_perc = float(np.mean(librosa.feature.rms(y=y_perc)))
+        rms_harm = float(np.mean(librosa.feature.rms(y=y_harm)))
+
+        perc_ratio = rms_perc / (rms_harm + rms_perc + 1e-6)
+        onset_env = librosa.onset.onset_strength(y=y_perc, sr=sr)
+        onset_mean = float(np.mean(onset_env))
+        onset_std = float(np.std(onset_env))
+
+        # Tempo sur la piste percussive (beaucoup plus fiable que sur la voix)
+        tempo, _ = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, start_bpm=115.0)
         bpm = float(np.atleast_1d(tempo)[0])
-        rms = float(np.mean(librosa.feature.rms(y=y)))
-        energy = min(1.0, round(rms / 0.25, 3))
+
+        # Anti-double-tempo : si BPM > 124 mais faible ratio percussif/impacts -> c'est une ballade doublée
+        if bpm > 124.0 and (perc_ratio < 0.24 or onset_mean < 0.85):
+            bpm = bpm / 2.0
+        elif bpm > 168.0:
+            bpm = bpm / 2.0
+
+        # Dansabilité (0-1) : dépend du punch percussif + régularité des impacts
+        danceability = min(1.0, max(0.0, (perc_ratio * 1.65) + min(0.45, onset_mean / 4.2)))
+        # Énergie dynamique réelle (0-1) : volume + punch percussif + dynamique
+        loudness_norm = min(1.0, rms_total / 0.24)
+        punch_norm = min(1.0, onset_std / 2.5)
+        energy = min(1.0, max(0.0, loudness_norm * 0.40 + danceability * 0.35 + punch_norm * 0.25))
+
         centroid = float(np.mean(librosa.feature.spectral_centroid(y=y, sr=sr)))
         brightness = min(1.0, round(centroid / 4500.0, 3))
-        camelot = detect_camelot_key(y, sr)
+        camelot = detect_camelot_key(y_harm, sr)
+
+        bpm = round(bpm, 1)
+        energy = round(energy, 3)
+        danceability = round(danceability, 3)
+        mood = classify_mood(bpm, energy, danceability, brightness, camelot)
+
         return {
-            "bpm": round(bpm, 1),
+            "bpm": bpm,
             "energy": energy,
+            "danceability": danceability,
             "brightness": brightness,
             "camelot_key": camelot,
+            "mood": mood,
             "corrupted": 0,
         }
     except Exception:
-        return {"bpm": 0.0, "energy": 0.5, "brightness": 0.5, "camelot_key": "", "corrupted": 1}
+        return {
+            "bpm": 0.0, "energy": 0.5, "danceability": 0.3,
+            "brightness": 0.5, "camelot_key": "", "mood": "Inconnu", "corrupted": 1,
+        }
 
 
 async def analyze_single_file(full_path: str):
@@ -82,8 +132,11 @@ async def analyze_single_file(full_path: str):
         "bitrate": meta["bitrate"],
         "bpm": feats["bpm"],
         "energy": feats["energy"],
+        "danceability": feats["danceability"],
         "brightness": feats["brightness"],
         "camelot_key": feats["camelot_key"],
+        "mood": feats["mood"],
+        "analysis_version": CURRENT_ANALYSIS_VERSION,
         "corrupted": feats["corrupted"],
         "has_lyrics": has_lrc,
         "has_cover": has_cov,
@@ -102,7 +155,7 @@ async def scan_and_analyze_library(force: bool = False):
                 audio_files.append(os.path.join(root, fname))
 
     total = len(audio_files)
-    start_task("analyze", total, f"Analyse de {total} fichier(s)...")
+    start_task("analyze", total, f"Analyse v5 (BPM/Dansabilité/Humeurs) de {total} fichier(s)...")
 
     if total == 0:
         finish_task("analyze", "Aucun fichier audio trouvé dans /music.")
@@ -121,17 +174,27 @@ async def scan_and_analyze_library(force: bool = False):
             meta = await asyncio.to_thread(read_basic_tags, full_path)
             added_at = int(os.path.getmtime(full_path)) if os.path.exists(full_path) else 0
 
-            if existing and existing["analyzed"] == 1 and existing.get("camelot_key") and not force:
+            # Recalcule automatiquement si ancienne version (< v5) ou si force=True
+            is_up_to_date = (
+                existing
+                and existing.get("analysis_version", 0) >= CURRENT_ANALYSIS_VERSION
+                and existing.get("mood")
+                and not force
+            )
+
+            if is_up_to_date:
                 feats = {
                     "bpm": existing["bpm"],
                     "energy": existing["energy"],
+                    "danceability": existing.get("danceability", 0.5),
                     "brightness": existing["brightness"],
                     "camelot_key": existing["camelot_key"],
+                    "mood": existing["mood"],
                     "corrupted": existing.get("corrupted", 0),
                 }
-                update_task("analyze", idx, total, f"Déjà analysé ({idx}/{total}) : {meta['title']}")
+                update_task("analyze", idx, total, f"Déjà en v5 ({idx}/{total}) : {meta['title']}")
             else:
-                update_task("analyze", idx - 1, total, f"BPM/Énergie/Camelot ({idx}/{total}) : {meta['title']}")
+                update_task("analyze", idx - 1, total, f"Recalcul v5 ({idx}/{total}) : {meta['artist']} - {meta['title']}")
                 feats = await asyncio.to_thread(analyze_audio_features, full_path)
                 newly_analyzed += 1
 
@@ -147,15 +210,21 @@ async def scan_and_analyze_library(force: bool = False):
                 "bitrate": meta["bitrate"],
                 "bpm": feats["bpm"],
                 "energy": feats["energy"],
+                "danceability": feats["danceability"],
                 "brightness": feats["brightness"],
                 "camelot_key": feats["camelot_key"],
+                "mood": feats["mood"],
+                "analysis_version": CURRENT_ANALYSIS_VERSION,
                 "corrupted": feats["corrupted"],
                 "has_lyrics": has_lrc,
                 "has_cover": has_cov,
                 "analyzed": 1,
                 "added_at": added_at,
             })
-            update_task("analyze", idx, total, f"OK ({idx}/{total}) : {meta['title']} ({round(feats['bpm'])} BPM • {feats['camelot_key']})")
+            update_task(
+                "analyze", idx, total,
+                f"OK ({idx}/{total}) : {meta['title']} • {round(feats['bpm'])} BPM • {feats['mood']}"
+            )
 
         prune_missing_tracks(valid_paths)
 
@@ -183,7 +252,7 @@ async def scan_and_analyze_library(force: bool = False):
 
         finish_task(
             "analyze",
-            f"Terminé ! {total} titres scannés, {newly_analyzed} analysés (BPM/Camelot), {synced_ids} réellement reliés à Navidrome.",
+            f"Terminé ! {total} titres scannés, {newly_analyzed} recalculés en v5 (BPM/Dansabilité/Humeurs), {synced_ids} reliés à Navidrome.",
         )
     except Exception as e:
         finish_task("analyze", f"Erreur pendant l'analyse : {e}", error=str(e))
