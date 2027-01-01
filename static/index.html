@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Navidrome AI Studio</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Navidrome AI Studio</h1>
+    <span id="statusBadge" class="badge">Connexion...</span>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="dj">AI DJ</button>
+    <button class="tab" data-tab="organizer">Bibliothécaire</button>
+    <button class="tab" data-tab="library">Bibliothèque</button>
+  </nav>
+
+  <main>
+    <!-- ONGLET AI DJ -->
+    <section id="tab-dj" class="panel active">
+      <div class="card">
+        <textarea id="promptInput" rows="3" placeholder="Ex: Je veux des musiques hyper dynamiques pour conduire de nuit..."></textarea>
+        <div class="chips">
+          <button class="chip" data-prompt="Musiques hyper dynamiques pour conduire">Conduite dynamique</button>
+          <button class="chip" data-prompt="Ambiance boîte de nuit pour danser">Boîte de nuit</button>
+          <button class="chip" data-prompt="Fond sonore calme et chill pour travailler">Fond sonore</button>
+          <button class="chip" data-prompt="Mix cardio et sport très énergique">Sport / Cardio</button>
+        </div>
+        <div class="row">
+          <label>Titres : <input id="limitInput" type="number" value="20" min="5" max="100" style="width:65px;background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:6px;" /></label>
+          <label><input id="pushCheck" type="checkbox" checked /> Envoyer vers Navidrome (Symfonium)</label>
+          <button id="generateBtn" class="btn">Générer le mix</button>
+        </div>
+        <div id="djLog" class="log"></div>
+      </div>
+      <div id="mixResult" class="card" style="display:none;">
+        <h3 id="mixTitle" style="margin-top:0;"></h3>
+        <ul id="mixTracks" class="track-list"></ul>
+      </div>
+    </section>
+
+    <!-- ONGLET BIBLIOTHECAIRE (REMPLACE BEETS) -->
+    <section id="tab-organizer" class="panel">
+      <div class="card">
+        <h3 style="margin-top:0;">1. Importer & Ranger (Remplace Beets)</h3>
+        <p class="track-meta">Dépose tes fichiers audio ici (ou dans ton dossier <code>/inbox</code> TrueNAS). L'app identifie les tags, télécharge les paroles <code>.lrc</code> (LRCLIB), range en <code>Artiste/Album/</code> et lance le scan Navidrome.</p>
+        <input id="fileInput" type="file" multiple accept="audio/*" />
+        <div class="row">
+          <button id="uploadBtn" class="btn secondary">Uploader vers Inbox</button>
+          <button id="organizeBtn" class="btn">Trier l'Inbox maintenant</button>
+        </div>
+        <div id="orgLog" class="log"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">2. Analyser la bibliothèque (BPM & Énergie)</h3>
+        <p class="track-meta">Analyse tous les morceaux de <code>/music</code> et synchronise leurs IDs avec Navidrome pour l'AI DJ.</p>
+        <button id="analyzeBtn" class="btn">Scanner & Analyser</button>
+        <div id="analyzeLog" class="log"></div>
+      </div>
+    </section>
+
+    <!-- ONGLET BIBLIOTHEQUE -->
+    <section id="tab-library" class="panel">
+      <div class="card">
+        <input id="searchInput" type="text" placeholder="Rechercher un artiste, titre, genre..." />
+        <ul id="libraryList" class="track-list"></ul>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
