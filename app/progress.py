@@ -13,6 +13,10 @@ TASKS: Dict[str, Dict[str, Any]] = {
         "running": False, "current": 0, "total": 0, "percent": 0,
         "message": "Prêt", "done": False, "error": None,
     },
+    "lyrics": {
+        "running": False, "current": 0, "total": 0, "percent": 0,
+        "message": "Prêt", "done": False, "error": None,
+    },
 }
 
 

@@ -33,6 +33,7 @@ def init_db():
                 corrupted INTEGER DEFAULT 0,
                 replaygain TEXT DEFAULT '',
                 has_lyrics INTEGER DEFAULT 0,
+                lyrics_checked_at INTEGER DEFAULT 0,
                 has_cover INTEGER DEFAULT 0,
                 analyzed INTEGER DEFAULT 0,
                 added_at INTEGER DEFAULT 0,
@@ -60,13 +61,13 @@ def init_db():
                 timestamp INTEGER NOT NULL
             )
         """)
-        # Migrations douces si ancienne base v2 existante
         existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)").fetchall()}
         new_cols = {
             "camelot_key": "TEXT DEFAULT ''",
             "bitrate": "INTEGER DEFAULT 0",
             "corrupted": "INTEGER DEFAULT 0",
             "replaygain": "TEXT DEFAULT ''",
+            "lyrics_checked_at": "INTEGER DEFAULT 0",
             "has_cover": "INTEGER DEFAULT 0",
             "added_at": "INTEGER DEFAULT 0",
             "play_count": "INTEGER DEFAULT 0",
@@ -124,16 +125,58 @@ def upsert_track(data: Dict[str, Any]):
         conn.commit()
 
 
-def sync_navidrome_metadata(file_path: str, navidrome_id: str, play_count: int, starred: int, rating: int):
+def sync_navidrome_metadata(
+    file_path: str,
+    navidrome_id: str,
+    play_count: int,
+    starred: int,
+    rating: int,
+    title: str = "",
+    artist: str = "",
+) -> bool:
+    clean_path = file_path.replace("\\", "/").lstrip("/")
+    filename = os.path.basename(clean_path)
     with get_conn() as conn:
-        conn.execute("""
+        # 1. Correspondance par chemin exact
+        cur = conn.execute(
+            """
             UPDATE tracks
-            SET navidrome_id = ?,
-                play_count = MAX(play_count, ?),
-                starred = ?,
-                rating = ?
+            SET navidrome_id = ?, play_count = MAX(play_count, ?), starred = ?, rating = ?
             WHERE file_path = ?
-        """, (navidrome_id, play_count, starred, rating, file_path))
+            """,
+            (navidrome_id, play_count, starred, rating, clean_path),
+        )
+        # 2. Secours : par nom de fichier
+        if cur.rowcount == 0 and filename:
+            cur = conn.execute(
+                """
+                UPDATE tracks
+                SET navidrome_id = ?, play_count = MAX(play_count, ?), starred = ?, rating = ?
+                WHERE file_path = ? OR file_path LIKE ?
+                """,
+                (navidrome_id, play_count, starred, rating, filename, f"%/{filename}"),
+            )
+        # 3. Secours : par Artiste + Titre (insensible à la casse)
+        if cur.rowcount == 0 and title and artist:
+            cur = conn.execute(
+                """
+                UPDATE tracks
+                SET navidrome_id = ?, play_count = MAX(play_count, ?), starred = ?, rating = ?
+                WHERE LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?)
+                """,
+                (navidrome_id, play_count, starred, rating, title, artist),
+            )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def mark_lyrics_status(file_path: str, has_lyrics: bool):
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE tracks SET has_lyrics = ?, lyrics_checked_at = ? WHERE file_path = ?",
+            (1 if has_lyrics else 0, now, file_path),
+        )
         conn.commit()
 
 

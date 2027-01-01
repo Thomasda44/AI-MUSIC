@@ -7,16 +7,18 @@ from pydantic import BaseModel
 
 from app.config import MUSIC_DIR
 from app.database import init_db, get_all_tracks, get_track_by_id
-from app.organizer import organize_music_dataset
+from app.organizer import organize_music_dataset, download_missing_lyrics
 from app.analyzer import scan_and_analyze_library
 from app.ai_dj import generate_mix, generate_radio_for_track
-from app.engine import poll_now_playing_loop, periodic_playlists_loop, generate_auto_playlists
+from app.engine import (
+    poll_now_playing_loop, periodic_playlists_loop, periodic_lyrics_loop, generate_auto_playlists
+)
 from app.watcher import start_smb_watcher
 from app.audit import get_library_audit, get_wrapped_stats
 from app.navidrome import NavidromeClient
 from app.progress import TASKS
 
-app = FastAPI(title="Navidrome AI Studio v3")
+app = FastAPI(title="Navidrome AI Studio v4")
 _WATCHER = None
 
 
@@ -29,6 +31,7 @@ async def startup():
     _WATCHER = start_smb_watcher(loop)
     asyncio.create_task(poll_now_playing_loop())
     asyncio.create_task(periodic_playlists_loop())
+    asyncio.create_task(periodic_lyrics_loop())
 
 
 class MixRequest(BaseModel):
@@ -51,6 +54,7 @@ async def get_status():
     return {
         "navidrome_connected": nd_ok,
         "tracks_count": len(tracks),
+        "synced_count": sum(1 for t in tracks if t.get("navidrome_id")),
         "analyzed_count": sum(1 for t in tracks if t["analyzed"] == 1),
         "lyrics_count": sum(1 for t in tracks if t["has_lyrics"] == 1),
         "watcher_active": _WATCHER is not None,
@@ -83,6 +87,14 @@ async def run_analyzer(force: bool = False):
     return {"status": "started"}
 
 
+@app.post("/api/lyrics")
+async def run_lyrics(force: bool = False):
+    if TASKS["lyrics"]["running"]:
+        return {"status": "already_running"}
+    asyncio.create_task(download_missing_lyrics(force=force))
+    return {"status": "started"}
+
+
 @app.post("/api/auto-playlists")
 async def run_auto_playlists():
     if TASKS["playlists"]["running"]:
@@ -97,17 +109,17 @@ async def create_ai_mix(req: MixRequest):
         raise HTTPException(status_code=400, detail="Le prompt est vide.")
     mix = await generate_mix(req.prompt, limit=req.limit)
     pushed = False
-    if req.push_to_navidrome:
-        song_ids = [t["navidrome_id"] for t in mix["tracks"] if t.get("navidrome_id")]
-        if song_ids:
-            nd = NavidromeClient()
-            res = await nd.create_or_replace_playlist(mix["playlist_name"], song_ids)
-            pushed = res is not None
+    song_ids = [t["navidrome_id"] for t in mix["tracks"] if t.get("navidrome_id")]
+    if req.push_to_navidrome and song_ids:
+        nd = NavidromeClient()
+        res = await nd.create_or_replace_playlist(mix["playlist_name"], song_ids)
+        pushed = res is not None
     return {
         "playlist_name": mix["playlist_name"],
         "criteria": mix["criteria"],
         "tracks": mix["tracks"],
         "pushed_to_navidrome": pushed,
+        "pushed_count": len(song_ids),
     }
 
 
@@ -115,16 +127,16 @@ async def create_ai_mix(req: MixRequest):
 async def create_radio(req: RadioRequest):
     mix = generate_radio_for_track(req.track_id, limit=req.limit)
     pushed = False
-    if req.push_to_navidrome and mix["tracks"]:
-        song_ids = [t["navidrome_id"] for t in mix["tracks"] if t.get("navidrome_id")]
-        if song_ids:
-            nd = NavidromeClient()
-            res = await nd.create_or_replace_playlist(mix["playlist_name"], song_ids)
-            pushed = res is not None
+    song_ids = [t["navidrome_id"] for t in mix["tracks"] if t.get("navidrome_id")]
+    if req.push_to_navidrome and song_ids:
+        nd = NavidromeClient()
+        res = await nd.create_or_replace_playlist(mix["playlist_name"], song_ids)
+        pushed = res is not None
     return {
         "playlist_name": mix["playlist_name"],
         "tracks": mix["tracks"],
         "pushed_to_navidrome": pushed,
+        "pushed_count": len(song_ids),
     }
 
 

@@ -1,21 +1,20 @@
 import asyncio
 import time
 from collections import defaultdict
-from typing import Dict, Any, List
-from app.config import AUTO_PLAYLIST_HOURS
+from typing import Dict, Any
+from app.config import AUTO_PLAYLIST_HOURS, AUTO_LYRICS_HOURS
 from app.database import (
     get_all_tracks, get_listening_events, record_listening_event, update_affinity_scores
 )
 from app.navidrome import NavidromeClient
 from app.ai_dj import harmonic_and_energy_sort
-from app.progress import start_task, update_task, finish_task
+from app.organizer import download_missing_lyrics
+from app.progress import TASKS, start_task, update_task, finish_task
 
-# État en mémoire pour la détection de skips via getNowPlaying
 _NOW_PLAYING_STATE: Dict[str, Dict[str, Any]] = {}
 
 
 def recalculate_all_affinities():
-    """Calcule le score d'affinité de chaque piste (écoutes, skips, favoris, fatigue 7j, boule de neige artiste/genre)."""
     tracks = get_all_tracks()
     if not tracks:
         return
@@ -23,7 +22,6 @@ def recalculate_all_affinities():
     now = int(time.time())
     seven_days = 7 * 86400
 
-    # Effet boule de neige par artiste & genre
     artist_bonus: Dict[str, float] = defaultdict(float)
     genre_bonus: Dict[str, float] = defaultdict(float)
 
@@ -38,7 +36,6 @@ def recalculate_all_affinities():
 
     scores: Dict[int, float] = {}
     for t in tracks:
-        # Bannissement 1 étoile dans Symfonium
         if t.get("rating", 0) == 1:
             scores[t["id"]] = -100.0
             continue
@@ -50,13 +47,11 @@ def recalculate_all_affinities():
             base += 3.0
         base -= t.get("skip_count", 0) * 2.5
 
-        # Fatigue anti-répétition (si joué très récemment dans les 7 derniers jours)
         last_played = t.get("last_played_at", 0) or 0
         if last_played > 0 and (now - last_played) < seven_days:
             recency_ratio = 1.0 - ((now - last_played) / seven_days)
             base -= recency_ratio * 3.0
 
-        # Boule de neige artiste / genre (plafonné)
         a = (t.get("artist") or "").lower()
         g = (t.get("genre") or "").lower()
         base += max(-3.0, min(4.0, artist_bonus.get(a, 0.0) * 0.25))
@@ -68,7 +63,6 @@ def recalculate_all_affinities():
 
 
 async def poll_now_playing_loop():
-    """Tourne 24h/24 toutes les 15s pour détecter les skips et écoutes complètes dans Symfonium/Navidrome."""
     nd = NavidromeClient()
     while True:
         try:
@@ -85,12 +79,10 @@ async def poll_now_playing_loop():
                             "last_seen": now,
                         }
 
-                # Vérifie les morceaux qui viennent de quitter NowPlaying
                 for old_id, info in list(_NOW_PLAYING_STATE.items()):
                     if old_id not in current_ids:
                         elapsed = now - info["first_seen"]
                         dur = info["duration"]
-                        # Si quitté entre 5s et 45% de la durée -> SKIP !
                         if 5 <= elapsed < max(35.0, dur * 0.45):
                             record_listening_event(old_id, "skip", elapsed)
                             recalculate_all_affinities()
@@ -107,7 +99,6 @@ async def poll_now_playing_loop():
 
 
 async def generate_auto_playlists():
-    """Génère et met à jour les playlists dynamiques façon Spotify dans Navidrome (et donc Symfonium)."""
     nd = NavidromeClient()
     if not nd.is_configured():
         finish_task("playlists", "Navidrome non configuré.", error="not_configured")
@@ -120,14 +111,13 @@ async def generate_auto_playlists():
         if t.get("navidrome_id") and t.get("rating", 0) != 1 and not t.get("corrupted")
     ]
     if not tracks:
-        finish_task("playlists", "Aucun titre synchronisé avec Navidrome.")
+        finish_task("playlists", "Aucun titre relié à Navidrome. Lance d'abord Scanner & Analyser.")
         return
 
     now = int(time.time())
     hour = time.localtime(now).tm_hour
     thirty_days = 30 * 86400
 
-    # Contexte horaire : repère les artistes/genres écoutés à cette tranche horaire
     events = get_listening_events(now - 90 * 86400)
     hour_artists = defaultdict(int)
     for ev in events:
@@ -136,7 +126,7 @@ async def generate_auto_playlists():
 
     created = []
     try:
-        # 1. Daily Mix (adapté à l'heure + affinité + anti-fatigue)
+        # 1. Daily Mix (25 titres)
         update_task("playlists", 1, 6, "Création de 🔥 Daily Mix...")
         daily_scored = sorted(
             tracks,
@@ -145,25 +135,31 @@ async def generate_auto_playlists():
         )[:25]
         daily_sorted = harmonic_and_energy_sort(daily_scored, "curve")
         await nd.create_or_replace_playlist("🔥 AI Daily Mix", [t["navidrome_id"] for t in daily_sorted])
-        created.append("🔥 AI Daily Mix")
+        created.append(f"Daily Mix ({len(daily_sorted)})")
 
-        # 2. Conduite / Énergie
+        # 2. Conduite / Énergie (complète jusqu'à 25 si seuils stricts trop étroits)
         update_task("playlists", 2, 6, "Création de 🚗 Conduite & Énergie...")
-        drive = [t for t in tracks if (t.get("bpm", 0) >= 115 and t.get("energy", 0) >= 0.55)]
-        drive = sorted(drive, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
+        drive = [t for t in tracks if (t.get("bpm", 0) >= 115 and t.get("energy", 0) >= 0.5)]
+        if len(drive) < 20:
+            drive = sorted(tracks, key=lambda t: (t.get("energy", 0) * 2 + (t.get("bpm", 0) / 180.0)), reverse=True)[:25]
+        else:
+            drive = sorted(drive, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
         if drive:
             drive = harmonic_and_energy_sort(drive, "curve")
             await nd.create_or_replace_playlist("🚗 AI Conduite & Énergie", [t["navidrome_id"] for t in drive])
-            created.append("🚗 AI Conduite & Énergie")
+            created.append(f"Conduite ({len(drive)})")
 
-        # 3. Chill / Fond sonore
+        # 3. Chill / Fond sonore (complète jusqu'à 25 si seuils stricts trop étroits)
         update_task("playlists", 3, 6, "Création de 🌙 Chill & Fond sonore...")
-        chill = [t for t in tracks if (0 < t.get("bpm", 0) <= 108 and t.get("energy", 0) <= 0.52)]
-        chill = sorted(chill, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
+        chill = [t for t in tracks if (0 < t.get("bpm", 0) <= 108 and t.get("energy", 0) <= 0.55)]
+        if len(chill) < 20:
+            chill = sorted(tracks, key=lambda t: (t.get("energy", 0.5) * 2 + (t.get("bpm", 120) / 180.0)))[:25]
+        else:
+            chill = sorted(chill, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
         if chill:
             chill = harmonic_and_energy_sort(chill, "energy_asc")
             await nd.create_or_replace_playlist("🌙 AI Chill & Fond sonore", [t["navidrome_id"] for t in chill])
-            created.append("🌙 AI Chill & Fond sonore")
+            created.append(f"Chill ({len(chill)})")
 
         # 4. Nouveautés & Ajouts récents
         update_task("playlists", 4, 6, "Création de ✨ Nouveautés & Ajouts récents...")
@@ -174,23 +170,23 @@ async def generate_auto_playlists():
         )[:25]
         if recent:
             await nd.create_or_replace_playlist("✨ AI Nouveautés & Récents", [t["navidrome_id"] for t in recent])
-            created.append("✨ AI Nouveautés & Récents")
+            created.append(f"Nouveautés ({len(recent)})")
 
-        # 5. Pépites oubliées (aimées mais pas jouées depuis > 30 jours)
+        # 5. Pépites oubliées / Découvertes
         update_task("playlists", 5, 6, "Création de 🧭 Pépites oubliées...")
         forgotten = [
             t for t in tracks
             if (t.get("play_count", 0) >= 1 or t.get("starred"))
             and (t.get("last_played_at", 0) == 0 or (now - t.get("last_played_at", 0)) > thirty_days)
         ]
-        if len(forgotten) < 10:
+        if len(forgotten) < 15:
             forgotten = [t for t in tracks if t.get("play_count", 0) == 0 and t.get("skip_count", 0) == 0]
         forgotten = sorted(forgotten, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
         if forgotten:
             await nd.create_or_replace_playlist("🧭 AI Pépites & Découvertes", [t["navidrome_id"] for t in forgotten])
-            created.append("🧭 AI Pépites & Découvertes")
+            created.append(f"Pépites ({len(forgotten)})")
 
-        # 6. Capsules Décennies (crée la décennie la plus représentée)
+        # 6. Capsules Décennies
         update_task("playlists", 6, 6, "Création des Capsules Décennies...")
         by_decade = defaultdict(list)
         for t in tracks:
@@ -204,9 +200,9 @@ async def generate_auto_playlists():
                 top_dec = sorted(dec_tracks, key=lambda t: t.get("affinity_score", 0), reverse=True)[:25]
                 name = f"🕰️ AI Années {dec}"
                 await nd.create_or_replace_playlist(name, [t["navidrome_id"] for t in top_dec])
-                created.append(name)
+                created.append(f"Années {dec} ({len(top_dec)})")
 
-        finish_task("playlists", f"Terminé ! {len(created)} playlists mises à jour dans Navidrome/Symfonium.")
+        finish_task("playlists", f"Terminé ({len(tracks)} titres reliés) ! Créées : {', '.join(created)}.")
     except Exception as e:
         finish_task("playlists", f"Erreur auto-playlists : {e}", error=str(e))
 
@@ -218,3 +214,15 @@ async def periodic_playlists_loop():
             await generate_auto_playlists()
         except Exception:
             pass
+
+
+async def periodic_lyrics_loop():
+    """Télécharge automatiquement les paroles .lrc manquantes 2 min après démarrage puis toutes les 24h."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            if not TASKS["lyrics"]["running"] and not TASKS["organize"]["running"]:
+                await download_missing_lyrics(force=False)
+        except Exception:
+            pass
+        await asyncio.sleep(max(1, AUTO_LYRICS_HOURS) * 3600)

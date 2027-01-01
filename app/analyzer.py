@@ -12,7 +12,6 @@ from app.organizer import AUDIO_EXTS, read_basic_tags, has_embedded_cover
 from app.navidrome import NavidromeClient
 from app.progress import start_task, update_task, finish_task
 
-# Roue de Camelot (majeur et mineur) pour le mixage harmonique
 CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"]
 CAMELOT_MINOR = ["5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"]
 
@@ -168,21 +167,23 @@ async def scan_and_analyze_library(force: bool = False):
                 songs = await nd.fetch_all_songs()
                 for s in songs:
                     nd_path = s.get("path", "").replace("\\", "/")
-                    if nd_path:
-                        sync_navidrome_metadata(
-                            nd_path,
-                            s["id"],
-                            int(s.get("playCount", 0) or 0),
-                            1 if s.get("starred") else 0,
-                            int(s.get("userRating", 0) or 0),
-                        )
+                    matched = sync_navidrome_metadata(
+                        nd_path,
+                        s["id"],
+                        int(s.get("playCount", 0) or 0),
+                        1 if s.get("starred") else 0,
+                        int(s.get("userRating", 0) or 0),
+                        title=s.get("title", ""),
+                        artist=s.get("artist", ""),
+                    )
+                    if matched:
                         synced_ids += 1
             except Exception:
                 pass
 
         finish_task(
             "analyze",
-            f"Terminé ! {total} titres scannés, {newly_analyzed} analysés (BPM/Camelot), {synced_ids} synchronisés avec Navidrome.",
+            f"Terminé ! {total} titres scannés, {newly_analyzed} analysés (BPM/Camelot), {synced_ids} réellement reliés à Navidrome.",
         )
     except Exception as e:
         finish_task("analyze", f"Erreur pendant l'analyse : {e}", error=str(e))

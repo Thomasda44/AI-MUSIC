@@ -61,7 +61,6 @@ def get_wrapped_stats(days: int = 30) -> Dict[str, Any]:
         artist_counts[e.get("artist") or "Inconnu"] += 1
         hour_counts[e.get("hour_of_day", 0)] += 1
 
-    # Complète avec play_count global Navidrome si peu d'événements récents
     top_tracks = sorted(tracks, key=lambda t: (t.get("affinity_score", 0), t.get("play_count", 0)), reverse=True)[:10]
     most_skipped = sorted(
         [t for t in tracks if t.get("skip_count", 0) > 0 or t.get("rating", 0) == 1],

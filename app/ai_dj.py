@@ -1,6 +1,5 @@
 import json
 import re
-import time
 from typing import Dict, Any, List
 import httpx
 from app.config import LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
@@ -22,7 +21,6 @@ def camelot_distance(k1: str, k2: str) -> int:
 
 
 def harmonic_and_energy_sort(tracks: List[Dict[str, Any]], mode: str = "curve") -> List[Dict[str, Any]]:
-    """Trie selon une courbe d'énergie (échauffement -> pic -> redescente) + mixage harmonique Camelot."""
     if len(tracks) <= 2:
         return tracks
 
@@ -31,7 +29,6 @@ def harmonic_and_energy_sort(tracks: List[Dict[str, Any]], mode: str = "curve") 
     if mode == "energy_asc":
         return sorted(tracks, key=lambda t: t.get("energy", 0))
 
-    # Courbe d'énergie : montée douce, pic au 2/3, redescente légère
     by_energy = sorted(tracks, key=lambda t: (t.get("energy", 0.5), t.get("bpm", 100)))
     n = len(by_energy)
     warmup = by_energy[: max(1, n // 4)]
@@ -39,7 +36,6 @@ def harmonic_and_energy_sort(tracks: List[Dict[str, Any]], mode: str = "curve") 
     peak = by_energy[max(2, n // 2) :]
     ordered = warmup + peak + list(reversed(cooldown))
 
-    # Affinage local par roue de Camelot (évite les cassures harmoniques)
     result = [ordered[0]]
     pool = ordered[1:]
     while pool:
@@ -184,7 +180,6 @@ async def generate_mix(prompt: str, limit: int = 20) -> Dict[str, Any]:
 
 
 def generate_radio_for_track(track_id: int, limit: int = 20) -> Dict[str, Any]:
-    """Mode Radio d'un titre : trouve les morceaux les plus proches en BPM, énergie, brillance, genre et Camelot."""
     seed = get_track_by_id(track_id)
     if not seed:
         return {"playlist_name": "Radio", "tracks": []}

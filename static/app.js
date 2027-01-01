@@ -6,7 +6,7 @@ async function loadStatus() {
   const data = await res.json();
   const badge = document.getElementById('statusBadge');
   badge.textContent = data.navidrome_connected
-    ? `Navidrome OK • ${data.tracks_count} titres`
+    ? `Navidrome OK • ${data.synced_count}/${data.tracks_count} reliés • ${data.lyrics_count} LRC`
     : `Navidrome non relié • ${data.tracks_count} titres`;
   if (data.navidrome_connected) badge.classList.add('ok');
 }
@@ -19,6 +19,7 @@ async function pollProgress() {
     ['organize', 'orgBar', 'orgPct', 'orgLog', 'organizeBtn'],
     ['analyze', 'anBar', 'anPct', 'analyzeLog', 'analyzeBtn'],
     ['playlists', 'plBar', 'plPct', 'plLog', 'autoPlBtn'],
+    ['lyrics', 'lyrBar', 'lyrPct', 'lyrLog', 'lyricsBtn'],
   ];
   let anyRunning = false;
   for (const [k, bar, pct, log, btn] of map) {
@@ -57,6 +58,7 @@ function renderLibrary(tracks) {
       <div>
         <span class="pill">${Math.round(t.bpm || 0)} BPM</span>
         ${t.camelot_key ? `<span class="pill">${t.camelot_key}</span>` : ''}
+        ${t.has_lyrics ? '<span class="pill">LRC</span>' : ''}
         <span class="pill">Score ${t.affinity_score || 0}</span>
         <button class="btn btn-sm" onclick="startRadio(${t.id})">📻 Radio</button>
       </div>
@@ -74,8 +76,8 @@ async function startRadio(trackId) {
   });
   const data = await res.json();
   log.textContent = data.pushed_to_navidrome
-    ? `Playlist "${data.playlist_name}" envoyée dans Symfonium !`
-    : `Radio générée (${data.tracks.length} titres).`;
+    ? `Playlist "${data.playlist_name}" (${data.pushed_count} titres) envoyée dans Symfonium !`
+    : `Radio générée localement, mais 0 titre relié à Navidrome (lance Scanner & Analyser).`;
 }
 
 async function loadAudit() {
@@ -165,9 +167,13 @@ document.getElementById('generateBtn').addEventListener('click', async () => {
     })
   });
   const data = await res.json();
-  log.textContent = data.pushed_to_navidrome
-    ? `Playlist "${data.playlist_name}" créée dans Navidrome ! Ouvre Symfonium.`
-    : `Mix généré (${data.tracks.length} titres).`;
+  if (data.pushed_to_navidrome) {
+    log.textContent = `Playlist "${data.playlist_name}" (${data.pushed_count} titres) créée dans Navidrome ! Ouvre Symfonium.`;
+  } else if (document.getElementById('pushCheck').checked) {
+    log.textContent = `Mix généré (${data.tracks.length} titres), mais non envoyé à Navidrome (0 titre relié : lance Scanner & Analyser).`;
+  } else {
+    log.textContent = `Mix généré (${data.tracks.length} titres).`;
+  }
   document.getElementById('mixTitle').textContent = data.playlist_name;
   document.getElementById('mixTracks').innerHTML = data.tracks.map(t => `
     <li class="track-item">
@@ -188,6 +194,10 @@ document.getElementById('analyzeBtn').addEventListener('click', async () => {
 });
 document.getElementById('autoPlBtn').addEventListener('click', async () => {
   await fetch('/api/auto-playlists', { method: 'POST' });
+  pollProgress();
+});
+document.getElementById('lyricsBtn').addEventListener('click', async () => {
+  await fetch('/api/lyrics?force=true', { method: 'POST' });
   pollProgress();
 });
 

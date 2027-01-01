@@ -99,7 +99,6 @@ class NavidromeClient:
     async def create_or_replace_playlist(self, name: str, song_ids: List[str]) -> Optional[Dict[str, Any]]:
         if not self.is_configured() or not song_ids:
             return None
-        # Supprime l'ancienne playlist du même nom pour éviter les doublons dans Symfonium
         existing = await self.get_playlists()
         for pl in existing:
             if pl.get("name") == name:

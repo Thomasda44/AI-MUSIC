@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 import httpx
@@ -14,10 +15,11 @@ from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggvorbis import OggVorbis
 import musicbrainzngs
 from app.config import MUSIC_DIR, ACOUSTID_API_KEY
+from app.database import get_track_by_path, mark_lyrics_status
 from app.navidrome import NavidromeClient
 from app.progress import start_task, update_task, finish_task
 
-musicbrainzngs.set_useragent("NavidromeAIStudio", "3.0", "https://localhost")
+musicbrainzngs.set_useragent("NavidromeAIStudio", "4.0", "https://localhost")
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
 
@@ -81,7 +83,6 @@ def embed_cover_art(file_path: str, img_bytes: bytes):
 
 
 def compute_and_write_replaygain(file_path: str) -> str:
-    """Calcule le ReplayGain via ffmpeg ebur128 (sans modifier l'audio) et écrit le tag."""
     try:
         cmd = [
             "ffmpeg", "-hide_banner", "-nostats", "-i", file_path,
@@ -233,7 +234,6 @@ def identify_and_enrich(file_path: str, current: Dict[str, Any]) -> Dict[str, An
         except Exception:
             pass
 
-    # Recherche MusicBrainz si tags incomplets OU genre manquant
     if meta.get("title") and meta.get("artist") != "Artiste Inconnu":
         try:
             res = musicbrainzngs.search_recordings(
@@ -276,10 +276,13 @@ async def fetch_cover_hd(release_id: str) -> Optional[bytes]:
 
 
 async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
-    params = {
-        "track_name": meta.get("title", ""),
-        "artist_name": meta.get("artist", ""),
-    }
+    """Télécharge les paroles synchronisées (.lrc) via LRCLIB : /api/get puis secours /api/search."""
+    title = (meta.get("title") or "").strip()
+    artist = (meta.get("artist") or "").strip()
+    if not title or artist == "Artiste Inconnu":
+        return None
+
+    params = {"track_name": title, "artist_name": artist}
     if meta.get("album") and meta["album"] != "Singles":
         params["album_name"] = meta["album"]
     if meta.get("duration", 0) > 0:
@@ -290,7 +293,27 @@ async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
             resp = await client.get("https://lrclib.net/api/get", params=params)
             if resp.status_code == 200:
                 data = resp.json()
-                return data.get("syncedLyrics") or data.get("plainLyrics")
+                lrc = data.get("syncedLyrics") or data.get("plainLyrics")
+                if lrc:
+                    return lrc
+
+            # Secours par recherche souple (nettoie feat., remix, parenthèses)
+            clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", title).strip()
+            clean_artist = re.split(r"[,&]|feat\.?|ft\.?", artist, flags=re.I)[0].strip()
+            search_resp = await client.get(
+                "https://lrclib.net/api/search",
+                params={"track_name": clean_title or title, "artist_name": clean_artist or artist},
+            )
+            if search_resp.status_code == 200:
+                items = search_resp.json()
+                if isinstance(items, list) and items:
+                    # Privilégie les paroles synchronisées
+                    for it in items:
+                        if it.get("syncedLyrics"):
+                            return it["syncedLyrics"]
+                    for it in items:
+                        if it.get("plainLyrics"):
+                            return it["plainLyrics"]
     except Exception:
         pass
     return None
@@ -310,7 +333,6 @@ def cleanup_empty_dirs(root_dir: str):
 
 
 async def process_single_file(src: str) -> Dict[str, Any]:
-    """Traite un seul fichier (utilisé par le rangement global et le watchdog SMB)."""
     os.umask(0)
     if not os.path.exists(src):
         return {"moved": False, "lyrics": False, "skipped_meta": True, "dest": src}
@@ -325,13 +347,11 @@ async def process_single_file(src: str) -> Dict[str, Any]:
         meta = raw_meta
         skipped_meta = True
 
-    # Pochette HD si absente
     if not await asyncio.to_thread(has_embedded_cover, src) and meta.get("release_id"):
         img = await fetch_cover_hd(meta["release_id"])
         if img:
             await asyncio.to_thread(embed_cover_art, src, img)
 
-    # ReplayGain
     await asyncio.to_thread(compute_and_write_replaygain, src)
 
     ext = Path(src).suffix.lower()
@@ -429,3 +449,62 @@ async def organize_music_dataset():
         )
     except Exception as e:
         finish_task("organize", f"Erreur pendant le rangement : {e}", error=str(e))
+
+
+async def download_missing_lyrics(force: bool = False):
+    """Scanne tout /music et télécharge automatiquement les fichiers .lrc manquants."""
+    os.umask(0)
+    os.makedirs(MUSIC_DIR, exist_ok=True)
+    now = int(time.time())
+    retry_delay = 14 * 86400  # Ne retente pas les introuvables avant 14 jours sauf si force=True
+
+    missing_files: List[tuple] = []
+    for root, dirs, files in os.walk(MUSIC_DIR):
+        dirs[:] = [d for d in dirs if d != ".zfs"]
+        for fname in files:
+            if Path(fname).suffix.lower() in AUDIO_EXTS:
+                full_path = os.path.join(root, fname)
+                lrc_path = str(Path(full_path).with_suffix(".lrc"))
+                rel_path = os.path.relpath(full_path, MUSIC_DIR).replace("\\", "/")
+                if os.path.exists(lrc_path):
+                    continue
+                existing = get_track_by_path(rel_path)
+                if not force and existing and (now - (existing.get("lyrics_checked_at", 0) or 0)) < retry_delay:
+                    continue
+                missing_files.append((full_path, rel_path, lrc_path))
+
+    total = len(missing_files)
+    start_task("lyrics", total, f"Recherche des paroles manquantes ({total} titres)...")
+
+    if total == 0:
+        finish_task("lyrics", "Toutes les paroles disponibles sont déjà téléchargées !")
+        return
+
+    found = 0
+    try:
+        for idx, (full_path, rel_path, lrc_path) in enumerate(missing_files, start=1):
+            meta = await asyncio.to_thread(read_basic_tags, full_path)
+            update_task("lyrics", idx - 1, total, f"Paroles ({idx}/{total}) : {meta['artist']} - {meta['title']}")
+            lyrics = await fetch_lyrics_lrc(meta)
+            if lyrics:
+                with open(lrc_path, "w", encoding="utf-8") as f:
+                    f.write(lyrics)
+                open_permissions(lrc_path, is_dir=False)
+                mark_lyrics_status(rel_path, True)
+                found += 1
+            else:
+                mark_lyrics_status(rel_path, False)
+            update_task("lyrics", idx, total, f"Paroles ({idx}/{total}) : {found} trouvée(s)")
+            await asyncio.sleep(0.25)
+
+        if found > 0:
+            nd = NavidromeClient()
+            if nd.is_configured():
+                try:
+                    await nd.start_scan()
+                except Exception:
+                    pass
+
+        finish_task("lyrics", f"Terminé ! {found} fichier(s) .lrc téléchargé(s) sur {total} vérifiés.")
+    except Exception as e:
+        finish_task("lyrics", f"Erreur paroles : {e}", error=str(e))

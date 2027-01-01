@@ -30,7 +30,6 @@ class MusicEventHandler(FileSystemEventHandler):
         asyncio.run_coroutine_threadsafe(self._handle_new_file(path), self.loop)
 
     async def _handle_new_file(self, path: str):
-        # Attend la fin de la copie SMB
         await asyncio.sleep(4)
         if not os.path.exists(path):
             return

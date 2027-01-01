@@ -16,3 +16,4 @@ DB_PATH = os.path.join(DATA_DIR, "library.db")
 
 AUTO_WATCH_SMB = os.getenv("AUTO_WATCH_SMB", "true").lower() == "true"
 AUTO_PLAYLIST_HOURS = int(os.getenv("AUTO_PLAYLIST_HOURS", "6"))
+AUTO_LYRICS_HOURS = int(os.getenv("AUTO_LYRICS_HOURS", "24"))
