@@ -45,7 +45,7 @@ textarea, input[type="text"] {
   border-radius: 10px; font-weight: 600; cursor: pointer; font-size: 0.95rem;
 }
 .btn:hover { background: var(--accent-hover); }
-.btn.secondary { background: #334155; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
 .track-list { list-style: none; padding: 0; margin: 12px 0 0; }
 .track-item {
@@ -55,3 +55,31 @@ textarea, input[type="text"] {
 .track-meta { font-size: 0.82rem; color: var(--muted); }
 .pill { font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; background: var(--bg); color: var(--muted); }
 .log { font-size: 0.9rem; color: var(--success); margin-top: 10px; }
+
+/* Barres de chargement */
+.progress-wrap {
+  margin-top: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  height: 22px;
+  overflow: hidden;
+  position: relative;
+}
+.progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent), var(--success));
+  transition: width 0.25s ease;
+}
+.progress-pct {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: white;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+}

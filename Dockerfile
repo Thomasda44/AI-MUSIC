@@ -1,6 +1,5 @@
 FROM python:3.11-slim
 
-# Dépendances système pour l'analyse audio (ffmpeg, libsndfile) et empreintes acoustiques (fpcalc)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsndfile1 \

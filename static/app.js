@@ -1,4 +1,5 @@
 let allTracks = [];
+let pollTimer = null;
 
 async function loadStatus() {
   const res = await fetch('/api/status');
@@ -8,6 +9,31 @@ async function loadStatus() {
     ? `Navidrome OK • ${data.tracks_count} titres`
     : `Navidrome non relié • ${data.tracks_count} titres`;
   if (data.navidrome_connected) badge.classList.add('ok');
+}
+
+async function pollProgress() {
+  const res = await fetch('/api/progress');
+  const data = await res.json();
+
+  const org = data.organize;
+  document.getElementById('orgBar').style.width = `${org.percent}%`;
+  document.getElementById('orgPct').textContent = `${org.percent}% (${org.current}/${org.total})`;
+  document.getElementById('orgLog').textContent = org.message;
+  document.getElementById('organizeBtn').disabled = org.running;
+
+  const an = data.analyze;
+  document.getElementById('anBar').style.width = `${an.percent}%`;
+  document.getElementById('anPct').textContent = `${an.percent}% (${an.current}/${an.total})`;
+  document.getElementById('analyzeLog').textContent = an.message;
+  document.getElementById('analyzeBtn').disabled = an.running;
+
+  if (org.running || an.running) {
+    if (!pollTimer) pollTimer = setInterval(pollProgress, 600);
+  } else if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+    loadStatus();
+  }
 }
 
 async function loadLibrary() {
@@ -40,6 +66,7 @@ document.querySelectorAll('.tab').forEach(btn => {
     btn.classList.add('active');
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
     if (btn.dataset.tab === 'library') loadLibrary();
+    if (btn.dataset.tab === 'organizer') pollProgress();
   });
 });
 
@@ -83,32 +110,14 @@ document.getElementById('generateBtn').addEventListener('click', async () => {
   document.getElementById('mixResult').style.display = 'block';
 });
 
-document.getElementById('uploadBtn').addEventListener('click', async () => {
-  const input = document.getElementById('fileInput');
-  if (!input.files.length) return;
-  const fd = new FormData();
-  for (const f of input.files) fd.append('files', f);
-  document.getElementById('orgLog').textContent = 'Upload en cours...';
-  const res = await fetch('/api/upload', { method: 'POST', body: fd });
-  const data = await res.json();
-  document.getElementById('orgLog').textContent = `${data.uploaded.length} fichier(s) envoyé(s) dans l'Inbox.`;
-});
-
 document.getElementById('organizeBtn').addEventListener('click', async () => {
-  document.getElementById('orgLog').textContent = 'Identification, tags, paroles LRCLIB et rangement en cours...';
-  const res = await fetch('/api/organize', { method: 'POST' });
-  const data = await res.json();
-  document.getElementById('orgLog').textContent = `${data.processed} fichier(s) rangé(s) et envoyé(s) à Navidrome.`;
-  loadStatus();
+  await fetch('/api/organize', { method: 'POST' });
+  pollProgress();
 });
 
 document.getElementById('analyzeBtn').addEventListener('click', async () => {
-  document.getElementById('analyzeLog').textContent = 'Analyse audio (BPM/Énergie) et synchro Navidrome en cours...';
-  const res = await fetch('/api/analyze', { method: 'POST' });
-  const data = await res.json();
-  document.getElementById('analyzeLog').textContent =
-    `Terminé : ${data.total_scanned} titres scannés, ${data.newly_analyzed} analysés, ${data.navidrome_synced} reliés à Navidrome.`;
-  loadStatus();
+  await fetch('/api/analyze', { method: 'POST' });
+  pollProgress();
 });
 
 document.getElementById('searchInput').addEventListener('input', (e) => {
@@ -119,3 +128,4 @@ document.getElementById('searchInput').addEventListener('input', (e) => {
 });
 
 loadStatus();
+pollProgress();

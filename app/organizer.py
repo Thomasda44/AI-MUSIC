@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import shutil
@@ -10,11 +11,30 @@ from mutagen.flac import FLAC
 from mutagen.mp4 import MP4
 from mutagen.oggvorbis import OggVorbis
 import musicbrainzngs
-from app.config import INBOX_DIR, MUSIC_DIR, ACOUSTID_API_KEY
+from app.config import MUSIC_DIR, ACOUSTID_API_KEY
+from app.navidrome import NavidromeClient
+from app.progress import start_task, update_task, finish_task
 
-musicbrainzngs.set_useragent("NavidromeAIStudio", "1.0", "https://localhost")
+musicbrainzngs.set_useragent("NavidromeAIStudio", "2.0", "https://localhost")
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
+
+
+def open_permissions(path: str, is_dir: bool = False):
+    """Donne les droits lecture/écriture à tous pour ne jamais bloquer Samba (SMB)."""
+    try:
+        os.chmod(path, 0o777 if is_dir else 0o666)
+    except Exception:
+        pass
+
+
+def ensure_dir_open(path: str):
+    os.makedirs(path, exist_ok=True)
+    # Ouvre les permissions sur le dossier créé et son parent direct (Artiste)
+    open_permissions(path, is_dir=True)
+    parent = os.path.dirname(path)
+    if parent and os.path.abspath(parent) != os.path.abspath(MUSIC_DIR):
+        open_permissions(parent, is_dir=True)
 
 
 def sanitize_filename(name: str) -> str:
@@ -108,7 +128,6 @@ def write_tags(file_path: str, meta: Dict[str, Any]):
 def identify_via_acoustid_or_mb(file_path: str, current: Dict[str, Any]) -> Dict[str, Any]:
     meta = dict(current)
 
-    # 1) Empreinte acoustique AcoustID si clé fournie
     if ACOUSTID_API_KEY:
         try:
             import acoustid
@@ -136,7 +155,6 @@ def identify_via_acoustid_or_mb(file_path: str, current: Dict[str, Any]) -> Dict
         except Exception:
             pass
 
-    # 2) Fallback : recherche MusicBrainz par Artiste + Titre
     if meta.get("title") and meta.get("artist") != "Artiste Inconnu":
         try:
             res = musicbrainzngs.search_recordings(
@@ -180,21 +198,54 @@ async def fetch_lyrics_lrc(meta: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-async def organize_inbox() -> List[Dict[str, Any]]:
-    os.makedirs(INBOX_DIR, exist_ok=True)
+def cleanup_empty_dirs(root_dir: str):
+    for current_root, dirs, files in os.walk(root_dir, topdown=False):
+        if os.path.abspath(current_root) == os.path.abspath(root_dir):
+            continue
+        if ".zfs" in current_root.split(os.sep):
+            continue
+        if not dirs and not files:
+            try:
+                os.rmdir(current_root)
+            except Exception:
+                pass
+
+
+async def organize_music_dataset():
+    os.umask(0)
     os.makedirs(MUSIC_DIR, exist_ok=True)
-    report: List[Dict[str, Any]] = []
 
-    for root, _, files in os.walk(INBOX_DIR):
+    # Liste tous les fichiers audio dans /music (en ignorant .zfs)
+    audio_files: List[str] = []
+    for root, dirs, files in os.walk(MUSIC_DIR):
+        dirs[:] = [d for d in dirs if d != ".zfs"]
         for fname in files:
-            ext = Path(fname).suffix.lower()
-            if ext not in AUDIO_EXTS:
-                continue
-            src = os.path.join(root, fname)
-            raw_meta = read_basic_tags(src)
-            meta = identify_via_acoustid_or_mb(src, raw_meta)
-            write_tags(src, meta)
+            if Path(fname).suffix.lower() in AUDIO_EXTS:
+                audio_files.append(os.path.join(root, fname))
 
+    total = len(audio_files)
+    start_task("organize", total, f"Rangement de {total} fichier(s) dans /music...")
+
+    if total == 0:
+        finish_task("organize", "Aucun fichier audio trouvé dans /music.")
+        return
+
+    moved_count = 0
+    lyrics_count = 0
+
+    try:
+        for idx, src in enumerate(audio_files, start=1):
+            fname = os.path.basename(src)
+            update_task("organize", idx - 1, total, f"Traitement ({idx}/{total}) : {fname}")
+
+            if not os.path.exists(src):
+                continue
+
+            raw_meta = await asyncio.to_thread(read_basic_tags, src)
+            meta = await asyncio.to_thread(identify_via_acoustid_or_mb, src, raw_meta)
+            await asyncio.to_thread(write_tags, src, meta)
+
+            ext = Path(src).suffix.lower()
             artist_dir = sanitize_filename(meta["artist"])
             album_dir = sanitize_filename(meta["album"])
             track_prefix = (
@@ -204,26 +255,45 @@ async def organize_inbox() -> List[Dict[str, Any]]:
             )
             dest_name = f"{track_prefix}{sanitize_filename(meta['title'])}{ext}"
             dest_folder = os.path.join(MUSIC_DIR, artist_dir, album_dir)
-            os.makedirs(dest_folder, exist_ok=True)
+            ensure_dir_open(dest_folder)
             dest_path = os.path.join(dest_folder, dest_name)
 
-            shutil.move(src, dest_path)
+            # Déplace uniquement si le chemin a changé
+            if os.path.abspath(src) != os.path.abspath(dest_path):
+                old_lrc = str(Path(src).with_suffix(".lrc"))
+                shutil.move(src, dest_path)
+                moved_count += 1
+                if os.path.exists(old_lrc):
+                    new_lrc = str(Path(dest_path).with_suffix(".lrc"))
+                    shutil.move(old_lrc, new_lrc)
+                    open_permissions(new_lrc, is_dir=False)
 
-            lyrics = await fetch_lyrics_lrc(meta)
-            lyrics_saved = False
-            if lyrics:
-                lrc_path = str(Path(dest_path).with_suffix(".lrc"))
-                with open(lrc_path, "w", encoding="utf-8") as f:
-                    f.write(lyrics)
-                lyrics_saved = True
+            open_permissions(dest_path, is_dir=False)
 
-            report.append({
-                "original": fname,
-                "destination": os.path.relpath(dest_path, MUSIC_DIR),
-                "artist": meta["artist"],
-                "title": meta["title"],
-                "album": meta["album"],
-                "lyrics_found": lyrics_saved,
-            })
+            # Paroles LRCLIB si pas déjà présentes
+            lrc_path = str(Path(dest_path).with_suffix(".lrc"))
+            if not os.path.exists(lrc_path):
+                lyrics = await fetch_lyrics_lrc(meta)
+                if lyrics:
+                    with open(lrc_path, "w", encoding="utf-8") as f:
+                        f.write(lyrics)
+                    open_permissions(lrc_path, is_dir=False)
+                    lyrics_count += 1
 
-    return report
+            update_task("organize", idx, total, f"OK ({idx}/{total}) : {meta['artist']} - {meta['title']}")
+
+        cleanup_empty_dirs(MUSIC_DIR)
+
+        nd = NavidromeClient()
+        if nd.is_configured():
+            try:
+                await nd.start_scan()
+            except Exception:
+                pass
+
+        finish_task(
+            "organize",
+            f"Terminé ! {total} fichiers traités, {moved_count} rangé(s), {lyrics_count} parole(s) téléchargée(s). Permissions SMB ouvertes.",
+        )
+    except Exception as e:
+        finish_task("organize", f"Erreur pendant le rangement : {e}", error=str(e))

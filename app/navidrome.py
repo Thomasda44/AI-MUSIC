@@ -28,7 +28,7 @@ class NavidromeClient:
 
     async def _get(self, endpoint: str, extra: Dict[str, Any] = None) -> Dict[str, Any]:
         if not self.is_configured():
-            raise RuntimeError("Navidrome n'est pas configuré dans le fichier .env")
+            raise RuntimeError("Navidrome n'est pas configuré")
         params = self._auth_params()
         if extra:
             params.update(extra)
@@ -78,7 +78,7 @@ class NavidromeClient:
 
     async def create_playlist(self, name: str, song_ids: List[str]) -> Dict[str, Any]:
         if not self.is_configured():
-            raise RuntimeError("Navidrome n'est pas configuré dans le fichier .env")
+            raise RuntimeError("Navidrome n'est pas configuré")
         params = list(self._auth_params().items())
         params.append(("name", name))
         for sid in song_ids:

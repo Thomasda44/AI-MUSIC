@@ -43,24 +43,28 @@
       </div>
     </section>
 
-    <!-- ONGLET BIBLIOTHECAIRE (REMPLACE BEETS) -->
+    <!-- ONGLET BIBLIOTHECAIRE (RANGE DIRECTEMENT /music) -->
     <section id="tab-organizer" class="panel">
       <div class="card">
-        <h3 style="margin-top:0;">1. Importer & Ranger (Remplace Beets)</h3>
-        <p class="track-meta">Dépose tes fichiers audio ici (ou dans ton dossier <code>/inbox</code> TrueNAS). L'app identifie les tags, télécharge les paroles <code>.lrc</code> (LRCLIB), range en <code>Artiste/Album/</code> et lance le scan Navidrome.</p>
-        <input id="fileInput" type="file" multiple accept="audio/*" />
-        <div class="row">
-          <button id="uploadBtn" class="btn secondary">Uploader vers Inbox</button>
-          <button id="organizeBtn" class="btn">Trier l'Inbox maintenant</button>
+        <h3 style="margin-top:0;">1. Ranger le dataset MUSIQUE (Remplace Beets)</h3>
+        <p class="track-meta">Dépose tes fichiers directement dans ton partage SMB <code>musique</code>. Ce bouton identifie tous les fichiers, nettoie les tags, télécharge les paroles <code>.lrc</code> (LRCLIB), range en <code>Artiste/Album/</code>, ouvre les permissions SMB pour tous et lance le scan Navidrome.</p>
+        <button id="organizeBtn" class="btn">Ranger tout le dataset MUSIQUE</button>
+        <div class="progress-wrap">
+          <div id="orgBar" class="progress-bar"></div>
+          <div id="orgPct" class="progress-pct">0%</div>
         </div>
-        <div id="orgLog" class="log"></div>
+        <div id="orgLog" class="log">Prêt</div>
       </div>
 
       <div class="card">
         <h3 style="margin-top:0;">2. Analyser la bibliothèque (BPM & Énergie)</h3>
-        <p class="track-meta">Analyse tous les morceaux de <code>/music</code> et synchronise leurs IDs avec Navidrome pour l'AI DJ.</p>
+        <p class="track-meta">Calcule le BPM et l'énergie de tous les morceaux de <code>/music</code> et synchronise leurs IDs avec Navidrome pour l'AI DJ.</p>
         <button id="analyzeBtn" class="btn">Scanner & Analyser</button>
-        <div id="analyzeLog" class="log"></div>
+        <div class="progress-wrap">
+          <div id="anBar" class="progress-bar"></div>
+          <div id="anPct" class="progress-pct">0%</div>
+        </div>
+        <div id="analyzeLog" class="log">Prêt</div>
       </div>
     </section>
 

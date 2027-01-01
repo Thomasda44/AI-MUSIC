@@ -1,16 +1,17 @@
+import asyncio
 import os
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, List
 import librosa
 import numpy as np
 from app.config import MUSIC_DIR
-from app.database import get_track_by_path, upsert_track, update_navidrome_id
+from app.database import get_track_by_path, upsert_track, update_navidrome_id, prune_missing_tracks
 from app.organizer import AUDIO_EXTS, read_basic_tags
 from app.navidrome import NavidromeClient
+from app.progress import start_task, update_task, finish_task
 
 
 def analyze_audio_features(file_path: str) -> Dict[str, float]:
-    """Extrait BPM, énergie (0-1) et brillance spectrale (0-1) sur les 45s centrales."""
     try:
         y, sr = librosa.load(file_path, sr=22050, mono=True, offset=20.0, duration=45.0)
         if len(y) < sr * 5:
@@ -30,22 +31,32 @@ def analyze_audio_features(file_path: str) -> Dict[str, float]:
         return {"bpm": 0.0, "energy": 0.5, "brightness": 0.5}
 
 
-async def scan_and_analyze_library(force: bool = False) -> Dict[str, int]:
+async def scan_and_analyze_library(force: bool = False):
     os.makedirs(MUSIC_DIR, exist_ok=True)
-    scanned = 0
-    newly_analyzed = 0
-
-    for root, _, files in os.walk(MUSIC_DIR):
+    audio_files: List[str] = []
+    for root, dirs, files in os.walk(MUSIC_DIR):
+        dirs[:] = [d for d in dirs if d != ".zfs"]
         for fname in files:
-            ext = Path(fname).suffix.lower()
-            if ext not in AUDIO_EXTS:
-                continue
-            full_path = os.path.join(root, fname)
-            rel_path = os.path.relpath(full_path, MUSIC_DIR).replace("\\", "/")
-            existing = get_track_by_path(rel_path)
+            if Path(fname).suffix.lower() in AUDIO_EXTS:
+                audio_files.append(os.path.join(root, fname))
 
+    total = len(audio_files)
+    start_task("analyze", total, f"Analyse de {total} fichier(s)...")
+
+    if total == 0:
+        finish_task("analyze", "Aucun fichier audio trouvé dans /music.")
+        return
+
+    newly_analyzed = 0
+    valid_paths = set()
+
+    try:
+        for idx, full_path in enumerate(audio_files, start=1):
+            rel_path = os.path.relpath(full_path, MUSIC_DIR).replace("\\", "/")
+            valid_paths.add(rel_path)
+            existing = get_track_by_path(rel_path)
             has_lrc = int(Path(full_path).with_suffix(".lrc").exists())
-            meta = read_basic_tags(full_path)
+            meta = await asyncio.to_thread(read_basic_tags, full_path)
 
             if existing and existing["analyzed"] == 1 and not force:
                 feats = {
@@ -53,8 +64,10 @@ async def scan_and_analyze_library(force: bool = False) -> Dict[str, int]:
                     "energy": existing["energy"],
                     "brightness": existing["brightness"],
                 }
+                update_task("analyze", idx, total, f"Déjà analysé ({idx}/{total}) : {meta['title']}")
             else:
-                feats = analyze_audio_features(full_path)
+                update_task("analyze", idx - 1, total, f"Calcul BPM/Énergie ({idx}/{total}) : {meta['title']}")
+                feats = await asyncio.to_thread(analyze_audio_features, full_path)
                 newly_analyzed += 1
 
             upsert_track({
@@ -72,24 +85,27 @@ async def scan_and_analyze_library(force: bool = False) -> Dict[str, int]:
                 "has_lyrics": has_lrc,
                 "analyzed": 1,
             })
-            scanned += 1
+            update_task("analyze", idx, total, f"Analysé ({idx}/{total}) : {meta['title']} ({round(feats['bpm'])} BPM)")
 
-    # Synchronisation des IDs Navidrome pour pouvoir créer des playlists
-    synced_ids = 0
-    nd = NavidromeClient()
-    if nd.is_configured():
-        try:
-            songs = await nd.fetch_all_songs()
-            for s in songs:
-                nd_path = s.get("path", "").replace("\\", "/")
-                if nd_path:
-                    update_navidrome_id(nd_path, s["id"])
-                    synced_ids += 1
-        except Exception:
-            pass
+        prune_missing_tracks(valid_paths)
 
-    return {
-        "total_scanned": scanned,
-        "newly_analyzed": newly_analyzed,
-        "navidrome_synced": synced_ids,
-    }
+        synced_ids = 0
+        nd = NavidromeClient()
+        if nd.is_configured():
+            update_task("analyze", total, total, "Synchronisation des IDs avec Navidrome...")
+            try:
+                songs = await nd.fetch_all_songs()
+                for s in songs:
+                    nd_path = s.get("path", "").replace("\\", "/")
+                    if nd_path:
+                        update_navidrome_id(nd_path, s["id"])
+                        synced_ids += 1
+            except Exception:
+                pass
+
+        finish_task(
+            "analyze",
+            f"Terminé ! {total} titres scannés, {newly_analyzed} nouvellement analysés, {synced_ids} reliés à Navidrome.",
+        )
+    except Exception as e:
+        finish_task("analyze", f"Erreur pendant l'analyse : {e}", error=str(e))

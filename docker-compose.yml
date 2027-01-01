@@ -8,9 +8,5 @@ services:
     env_file:
       - .env
     volumes:
-      # Dossier où tu déposes tes nouvelles musiques en vrac (remplace beets inbox)
-      - ${HOST_INBOX_DIR:-./inbox}:/inbox
-      # Ton dossier musique EXACTEMENT tel qu'il est monté dans Navidrome
       - ${HOST_MUSIC_DIR:-./music}:/music
-      # Base de données SQLite locale (BPM, énergie, cache)
       - ${HOST_DATA_DIR:-./data}:/data

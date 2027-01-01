@@ -1,25 +1,24 @@
+import asyncio
 import os
-import shutil
-from typing import List
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.config import INBOX_DIR
 from app.database import init_db, get_all_tracks
-from app.organizer import organize_inbox
+from app.organizer import organize_music_dataset
 from app.analyzer import scan_and_analyze_library
 from app.ai_dj import generate_mix
 from app.navidrome import NavidromeClient
+from app.progress import TASKS
 
 app = FastAPI(title="Navidrome AI Studio")
 
 
 @app.on_event("startup")
 def startup():
+    os.umask(0)
     init_db()
-    os.makedirs(INBOX_DIR, exist_ok=True)
 
 
 class MixRequest(BaseModel):
@@ -41,39 +40,30 @@ async def get_status():
     }
 
 
+@app.get("/api/progress")
+async def get_progress():
+    return TASKS
+
+
 @app.get("/api/tracks")
 async def list_tracks():
     return {"tracks": get_all_tracks()}
 
 
-@app.post("/api/upload")
-async def upload_to_inbox(files: List[UploadFile] = File(...)):
-    os.makedirs(INBOX_DIR, exist_ok=True)
-    saved = []
-    for f in files:
-        dest = os.path.join(INBOX_DIR, os.path.basename(f.filename))
-        with open(dest, "wb") as out:
-            shutil.copyfileobj(f.file, out)
-        saved.append(f.filename)
-    return {"uploaded": saved}
-
-
 @app.post("/api/organize")
 async def run_organizer():
-    report = await organize_inbox()
-    nd = NavidromeClient()
-    if report and nd.is_configured():
-        try:
-            await nd.start_scan()
-        except Exception:
-            pass
-    return {"processed": len(report), "items": report}
+    if TASKS["organize"]["running"]:
+        return {"status": "already_running"}
+    asyncio.create_task(organize_music_dataset())
+    return {"status": "started"}
 
 
 @app.post("/api/analyze")
 async def run_analyzer(force: bool = False):
-    stats = await scan_and_analyze_library(force=force)
-    return stats
+    if TASKS["analyze"]["running"]:
+        return {"status": "already_running"}
+    asyncio.create_task(scan_and_analyze_library(force=force))
+    return {"status": "started"}
 
 
 @app.post("/api/ai-dj")

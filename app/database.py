@@ -70,6 +70,15 @@ def update_navidrome_id(file_path: str, navidrome_id: str):
         conn.commit()
 
 
+def prune_missing_tracks(valid_paths: set):
+    with get_conn() as conn:
+        rows = conn.execute("SELECT file_path FROM tracks").fetchall()
+        for r in rows:
+            if r["file_path"] not in valid_paths:
+                conn.execute("DELETE FROM tracks WHERE file_path = ?", (r["file_path"],))
+        conn.commit()
+
+
 def get_all_tracks() -> List[Dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
